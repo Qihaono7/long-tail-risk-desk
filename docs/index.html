@@ -1,0 +1,720 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Tail Risk Desk — Exit-First Trading · Know your exit before you enter</title>
+<style>
+  :root {
+    --bg:#0B0E14; --panel:#151D28; --panel2:#1A2333; --line:#232C3D; --line2:#2E3A50;
+    --txt:#E6EAF2; --mut:#8B96A8; --dim:#5C6B82;
+    --ok:#2DD4BF; --warn:#FBBF24; --bad:#FB7185; --accent:#7DD3FC;
+  }
+  * { box-sizing:border-box; }
+  body { margin:0; background:var(--bg); color:var(--txt); font:15px/1.5 Inter,system-ui,-apple-system,"Segoe UI",Roboto,sans-serif; }
+  .mono { font-family:"JetBrains Mono",ui-monospace,SFMono-Regular,Menlo,Consolas,monospace; }
+  header { padding:14px 20px; border-bottom:1px solid var(--line); display:flex; gap:18px; align-items:baseline; flex-wrap:wrap; }
+  header h1 { font-size:19px; margin:0; letter-spacing:.06em; }
+  header h1 b { color:var(--ok); }
+  .tag { color:var(--mut); font-size:13px; font-style:italic; }
+  .head-right { margin-left:auto; display:flex; gap:16px; align-items:baseline; font-size:13px; color:var(--mut); }
+  .head-right b { color:var(--txt); font-weight:600; }
+  .pill { border:1px solid var(--line2); border-radius:999px; padding:2px 10px; font-size:12px; }
+  .pill.ok { color:var(--ok); border-color:var(--ok); }
+  .pill.warn { color:var(--warn); border-color:var(--warn); }
+  main { max-width:1440px; margin:0 auto; padding:16px 20px 24px; display:grid; gap:14px; }
+  .card { background:var(--panel); border:1px solid var(--line); border-radius:10px; padding:16px 18px; }
+  .card h2 { margin:0 0 10px; font-size:13px; letter-spacing:.08em; color:var(--mut); text-transform:uppercase; font-weight:600; }
+  .card h2 b { color:var(--txt); }
+  .controls { display:flex; gap:12px; flex-wrap:wrap; align-items:flex-end; }
+  .field { display:flex; flex-direction:column; gap:4px; }
+  .field label { font-size:12px; color:var(--mut); }
+  .field input { background:var(--bg); border:1px solid var(--line2); color:var(--txt); border-radius:7px; padding:9px 11px; font:inherit; }
+  .field input:focus { outline:1px solid var(--ok); }
+  #mint { min-width:420px; flex:1; }
+  button { background:var(--ok); color:#06231F; border:none; border-radius:7px; padding:10px 18px; font:inherit; font-weight:700; cursor:pointer; }
+  button:hover { filter:brightness(1.1); }
+  button.ghost { background:transparent; color:var(--txt); border:1px solid var(--line2); font-weight:600; }
+  .try { font-size:13px; color:var(--mut); }
+  .try a { color:var(--accent); cursor:pointer; text-decoration:underline; margin-right:10px; }
+  #status { font-size:13px; color:var(--mut); margin-top:10px; min-height:18px; }
+  #status.err { color:var(--bad); }
+  .grid3 { display:grid; grid-template-columns:1.05fr 1.25fr 1fr; gap:14px; align-items:start; }
+  @media (max-width:1100px) { .grid3 { grid-template-columns:1fr; } }
+  .kv { display:grid; grid-template-columns:1fr auto; gap:6px 12px; font-size:14px; }
+  .kv span:nth-child(odd) { color:var(--mut); }
+  .kv span:nth-child(even) { text-align:right; }
+  .big { font-size:26px; font-weight:700; }
+  .chg-up { color:var(--ok); } .chg-dn { color:var(--bad); }
+  .sec { border-top:1px solid var(--line); margin-top:12px; padding-top:12px; }
+  .sec h3 { margin:0 0 8px; font-size:12px; letter-spacing:.08em; color:var(--mut); text-transform:uppercase; }
+  .check { display:grid; grid-template-columns:86px 1fr auto; gap:10px; align-items:baseline; padding:7px 0; border-bottom:1px solid var(--line); font-size:14px; }
+  .check:last-child { border-bottom:none; }
+  .badge { font-size:11px; font-weight:700; letter-spacing:.06em; border-radius:4px; padding:2px 7px; text-align:center; }
+  .badge.pass { background:rgba(45,212,191,.14); color:var(--ok); }
+  .badge.warn { background:rgba(251,191,36,.14); color:var(--warn); }
+  .badge.fail { background:rgba(251,113,133,.14); color:var(--bad); }
+  .check .det { color:var(--mut); font-size:13px; }
+  .decision { display:flex; gap:14px; align-items:center; margin-top:12px; }
+  .decision .d { font-size:22px; font-weight:800; letter-spacing:.04em; padding:6px 14px; border-radius:8px; }
+  .d.accept { background:rgba(45,212,191,.16); color:var(--ok); }
+  .d.resize { background:rgba(251,191,36,.16); color:var(--warn); }
+  .d.reject { background:rgba(251,113,133,.16); color:var(--bad); }
+  .decision .why { color:var(--mut); font-size:13px; }
+  .num-row { display:flex; gap:18px; flex-wrap:wrap; margin-top:10px; }
+  .num-row .n b { display:block; font-size:20px; }
+  .num-row .n span { font-size:12px; color:var(--mut); }
+  input[type=range] { width:100%; accent-color:var(--ok); }
+  .slider-row { display:grid; grid-template-columns:170px 1fr 90px; gap:10px; align-items:center; font-size:13px; margin:8px 0; }
+  .slider-row output { text-align:right; }
+  .legend { display:flex; gap:16px; font-size:12px; color:var(--mut); margin-top:6px; flex-wrap:wrap; }
+  .legend i { display:inline-block; width:18px; height:3px; border-radius:2px; vertical-align:middle; margin-right:5px; }
+  .note { font-size:12px; color:var(--dim); margin-top:10px; }
+  .score-line { font-size:13px; color:var(--mut); }
+  .score-line b { color:var(--txt); }
+  table.log { width:100%; border-collapse:collapse; font-size:13px; }
+  table.log th { text-align:left; color:var(--mut); font-weight:600; padding:6px 8px 6px 0; border-bottom:1px solid var(--line2); }
+  table.log td { padding:6px 8px 6px 0; border-bottom:1px solid var(--line); }
+  .live-dot { display:inline-block; width:8px; height:8px; border-radius:50%; background:var(--ok); margin-right:6px; animation:pulse 2s infinite; }
+  @keyframes pulse { 0%,100% { opacity:1; } 50% { opacity:.35; } }
+  footer { text-align:center; color:var(--dim); font-size:12px; padding:8px 16px 20px; }
+  .wallet-list { font-size:13px; }
+  .wallet-list .row { display:flex; justify-content:space-between; gap:12px; padding:5px 0; border-bottom:1px solid var(--line); }
+  .hl { color:var(--ok); font-weight:700; }
+</style>
+</head>
+<body>
+<header>
+  <h1>TAIL / <b>RISK DESK</b></h1>
+  <span class="tag">Know your exit before you enter.</span>
+  <div class="head-right">
+    <span><span class="live-dot"></span>SOL <b class="mono" id="solPrice">…</b> <span id="solChg"></span></span>
+    <span class="pill" id="apiMode">API: …</span>
+    <span>Data by CoinGecko API</span>
+  </div>
+</header>
+
+<main>
+  <!-- Controls -->
+  <div class="card">
+    <div class="controls">
+      <div class="field" style="flex:2;min-width:340px">
+        <label for="mint">Solana mint address</label>
+        <input id="mint" class="mono" placeholder="Paste a Solana token mint address" spellcheck="false" value="DezXAZ8z7PnrnRJjz3wXBoRgixCa6xjnB7YaB1pPB263">
+      </div>
+      <div class="field"><label for="acct">Portfolio (USDC)</label><input id="acct" type="number" value="10000" min="0" step="100"></div>
+      <div class="field"><label for="proposed">Proposed trade ($)</label><input id="proposed" type="number" value="2000" min="0" step="10"></div>
+      <div class="field"><label for="riskPct">Risk tolerance (%)</label><input id="riskPct" type="number" value="1" min="0" step="0.1"></div>
+      <div class="field"><label for="liqFloor">Liquidity floor ($)</label><input id="liqFloor" type="number" value="30000" min="0" step="1000"></div>
+      <div class="field"><label for="rtLimit">Round-trip limit (%)</label><input id="rtLimit" type="number" value="3" min="0" step="0.5"></div>
+      <div class="field"><label for="minAge">Min pool age (days)</label><input id="minAge" type="number" value="7" min="0" step="1"></div>
+      <button id="go">Analyze</button>
+    </div>
+    <div class="try" style="margin-top:10px">Try:
+      <a data-mint="So11111111111111111111111111111111111111112">wSOL (deep)</a>
+      <a data-mint="DezXAZ8z7PnrnRJjz3wXBoRgixCa6xjnB7YaB1pPB263">BONK (mid long-tail)</a>
+      <a data-mint="CxAXQv3ZPL3R5vFGQ9oo11jhDjFaZBoS2BPsSnBGpump">GOT (extremely illiquid)</a>
+    </div>
+    <p id="status">Paste a mint and press Analyze. Quotes are live Jupiter quotes; exit modeling is a disclosed constant-product simulation, never presented as a live quote.</p>
+  </div>
+
+  <div class="grid3">
+    <!-- LEFT: market -->
+    <div class="card">
+      <h2>01 / <b>Market</b> <span id="liveTag" style="float:right;text-transform:none;letter-spacing:0"></span></h2>
+      <div><span class="big mono" id="m-price">–</span> <span id="m-chg" class="mono"></span></div>
+      <div class="kv" style="margin-top:10px">
+        <span>Pool</span><span id="m-pool" class="mono">–</span>
+        <span>Liquidity (reserve)</span><span id="m-liq" class="mono">–</span>
+        <span>FDV / Market cap</span><span id="m-fdv" class="mono">–</span>
+        <span>24h volume</span><span id="m-vol" class="mono">–</span>
+        <span>Pool age</span><span id="m-age" class="mono">–</span>
+        <span>Token supply</span><span id="m-supply" class="mono">–</span>
+      </div>
+      <div class="sec">
+        <h3>Mint verification — Solana RPC</h3>
+        <div class="kv">
+          <span>Mint account</span><span id="v-exists">–</span>
+          <span>Mint authority</span><span id="v-mintauth">–</span>
+          <span>Freeze authority</span><span id="v-freezeauth">–</span>
+          <span>Decimals</span><span id="v-dec">–</span>
+        </div>
+      </div>
+      <div class="sec">
+        <h3>Risk score — secondary signal only</h3>
+        <div class="score-line">Score <b class="mono" id="m-score">–</b> / 100 <span id="m-score-note">— the score is a secondary indicator; the decision comes from the policy checks and the stress engine, never from the score.</span></div>
+      </div>
+      <p class="note" id="m-src">Pool data source: —</p>
+    </div>
+
+    <!-- CENTER: exit depth -->
+    <div class="card">
+      <h2>02 / <b>Exit Depth</b> — the Exit Curve</h2>
+      <div id="curveWrap"><svg id="curve" width="100%" height="280" viewBox="0 0 560 280" role="img" aria-label="Exit curve chart"></svg></div>
+      <div class="legend">
+        <span><i style="background:#2DD4BF"></i>Current liquidity (simulation)</span>
+        <span><i style="background:#FBBF24"></i>50% liquidity removed (simulation)</span>
+        <span><i style="background:#FB7185"></i>75% liquidity removed (simulation)</span>
+        <span><i style="background:#7DD3FC"></i>● Jupiter live exit quote</span>
+      </div>
+      <div class="sec">
+        <h3>Stress engine — move the sliders, the recommendation updates live</h3>
+        <div class="slider-row"><span>Liquidity removed</span><input type="range" id="sl-liq" min="0" max="75" step="25" value="50"><output id="sl-liq-v" class="mono">50%</output></div>
+        <div class="slider-row"><span>Token price decline</span><input type="range" id="sl-dec" min="0" max="50" step="5" value="20"><output id="sl-dec-v" class="mono">20%</output></div>
+        <div class="num-row">
+          <div class="n"><b class="mono" id="s-exitval">–</b><span>Simulation exit value</span></div>
+          <div class="n"><b class="mono" id="s-loss">–</b><span>Simulation loss (stressed)</span></div>
+          <div class="n"><b class="mono" id="s-budget">–</b><span>Loss budget</span></div>
+        </div>
+        <p class="note">Simulation on a constant-product pool: exit impact = (2Q/L) / (1 + 2Q/L), L = pool reserve. Stressed exit value = Q × (1 − decline) × (1 − impact at stressed L). Log-size axis $100–$20,000; proposed marker shown only within range. This is a simulation with disclosed assumptions — not a live quote. Quote figures are in the Risk Engine.</p>
+      </div>
+    </div>
+
+    <!-- RIGHT: risk engine -->
+    <div class="card">
+      <h2>03 / <b>Risk Engine</b> — policy checks</h2>
+      <div id="checks"><p style="color:var(--mut);font-size:14px;margin:0">Run an analysis to see the checks. A failed rule is never averaged away by passing ones.</p></div>
+      <div class="sec">
+        <h3>Position sizing — risk budget</h3>
+        <div class="num-row">
+          <div class="n"><b class="mono" id="p-budget">–</b><span>Risk budget (portfolio × tolerance)</span></div>
+          <div class="n"><b class="mono" id="p-proposed">–</b><span>Proposed</span></div>
+          <div class="n"><b class="mono" id="p-maxsafe">–</b><span>Simulation cap Q* (budget only)</span></div>
+        </div>
+        <div class="num-row">
+          <div class="n"><b class="mono" id="p-entry">–</b><span>Entry impact (Jupiter live)</span></div>
+          <div class="n"><b class="mono" id="p-exit">–</b><span>Exit impact (Jupiter live)</span></div>
+          <div class="n"><b class="mono" id="p-rt">–</b><span>Round-trip cost</span></div>
+        </div>
+      </div>
+      <div class="decision" id="decision" style="display:none">
+        <span class="d" id="d-badge">–</span>
+        <span class="why" id="d-why"></span>
+      </div>
+      <div style="margin-top:14px;display:flex;gap:10px;align-items:center;flex-wrap:wrap">
+        <button id="logTrade" class="ghost" disabled>Log paper trade</button>
+        <span style="font-size:12px;color:var(--dim)">Paper only — no real trade, no wallet signing, no funds move.</span>
+      </div>
+      <div class="sec">
+        <h3>Decision log — paper trades</h3>
+        <div id="tradeLog"><p style="color:var(--mut);font-size:13px;margin:0">No paper trades logged yet.</p></div>
+      </div>
+    </div>
+  </div>
+
+  <!-- Wallet context -->
+  <div class="card">
+    <h2>Wallet context — <b>read-only</b></h2>
+    <div class="controls">
+      <div class="field" style="flex:1;min-width:320px">
+        <label for="wallet">Solana wallet address (paste only — never connect, never sign)</label>
+        <input id="wallet" class="mono" placeholder="Paste a wallet address to see holdings context" spellcheck="false">
+      </div>
+      <button id="walletGo" class="ghost">Check holdings</button>
+    </div>
+    <div id="walletOut" class="wallet-list" style="margin-top:10px"></div>
+  </div>
+</main>
+<footer>Data by CoinGecko API · Static demo (GitHub Pages): browser calls public APIs directly, no API key — pool data: GeckoTerminal public API (CoinGecko's DEX service); paper trades stored in your browser (localStorage) · Quotes: Jupiter Swap API (quotes only) · Mint &amp; wallet data: Solana RPC · Tail Risk Desk — Long Tail hackathon · No real trades, no custody, paper only.</footer>
+
+<script src="static-api.js"></script>
+<script>
+'use strict';
+const $ = id => document.getElementById(id);
+const fmt = (n, d=2) => n == null || !isFinite(n) ? '–' : Number(n).toLocaleString('en-US', {maximumFractionDigits: d});
+const fmtUSD = n => n == null || !isFinite(n) ? '–' : '$' + Number(n).toLocaleString('en-US', {maximumFractionDigits: 0});
+const fmtPrice = p => p == null || !isFinite(p) ? '–' : p >= 1 ? '$' + fmt(p, 4) : p >= 0.01 ? '$' + fmt(p, 6) : '$' + p.toPrecision(3);
+const short = s => s && s.length > 12 ? s.slice(0, 6) + '…' + s.slice(-4) : (s || '–');
+const pct = (x, d=2) => x == null || !isFinite(x) ? '–' : (x >= 0 ? '+' : '') + fmt(x, d) + '%';
+const SIZES = [100, 250, 500, 1000, 2500, 5000, 10000, 20000];
+
+const USDC_MINT = 'EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v';
+const esc = x => String(x ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+let A = null;          // current analysis
+let liveTimer = null;
+let generation = 0;    // bumped on input change / new analysis; stale async results are dropped
+
+async function j(url) {
+  const r = await fetch(url);
+  const t = await r.json().catch(() => null);
+  if (!r.ok) throw new Error((t && (t.error || (t.status && t.status.error_message))) || ('HTTP ' + r.status));
+  return t;
+}
+
+// ---- model (constant-product, disclosed assumptions) ----
+function impact(Q, L) {
+  if (!Number.isFinite(Q) || Q < 0 || !Number.isFinite(L) || L <= 0) return null;
+  const x = 2 * Q / L;
+  return x / (1 + x); // fraction lost to price impact when selling Q into the pool
+}
+function stressedLoss(Q, L, liqRemoved, decline) {
+  if (![liqRemoved, decline].every(Number.isFinite) || liqRemoved < 0 || liqRemoved >= 1 || decline < 0 || decline > 1) return null;
+  const imp = impact(Q, L * (1 - liqRemoved));
+  return imp === null ? null : Q - Q * (1 - decline) * (1 - imp);
+}
+function maxSafe(B, L, liqRemoved, decline, cap) {
+  // Largest Q <= cap (to the cent) whose simulated stressed loss stays in budget.
+  if (!Number.isFinite(B) || B < 0 || !Number.isFinite(cap) || cap < 0 ||
+      stressedLoss(0, L, liqRemoved, decline) === null) return null;
+  let lo = 0, hi = Math.floor(cap * 100);
+  while (lo < hi) {
+    const mid = Math.ceil((lo + hi) / 2);
+    if (stressedLoss(mid / 100, L, liqRemoved, decline) <= B) lo = mid; else hi = mid - 1;
+  }
+  return lo / 100;
+}
+
+// ---- secondary risk score (kept only as a secondary signal) ----
+function riskScore(m) {
+  let score = 50; const reasons = [];
+  if (m.chg24 != null) {
+    const v = Math.abs(m.chg24);
+    if (v > 50) { score -= 20; reasons.push('24h move > 50%'); }
+    else if (v > 20) { score -= 10; reasons.push('24h move > 20%'); }
+    else { score += 5; reasons.push('24h move inside 20%'); }
+  }
+  if (m.vol24 != null && m.mcap != null && m.mcap > 0) {
+    const r = m.vol24 / m.mcap;
+    if (r > 0.5) { score += 10; reasons.push('high 24h volume vs market cap'); }
+    else if (r < 0.05) { score -= 10; reasons.push('thin 24h volume vs market cap'); }
+  }
+  if (m.mcap != null) {
+    if (m.mcap < 1e6) { score -= 15; reasons.push('micro-cap under $1M'); }
+    else if (m.mcap > 1e8) { score += 10; reasons.push('market cap over $100M'); }
+  }
+  return { score: Math.max(0, Math.min(100, score)), reasons };
+}
+
+// ---- exit curve (SVG, 3 scenarios) ----
+function drawCurve() {
+  const svg = $('curve');
+  const W = 560, H = 280, PL = 46, PR = 12, PT = 14, PB = 30;
+  const iw = W - PL - PR, ih = H - PT - PB;
+  const xOf = q => PL + (Math.log10(q) - 2) / (Math.log10(20000) - 2) * iw;
+  const yOf = imp => PT + (1 - Math.max(0, Math.min(1, imp))) * ih;
+  const L = A && A.liq;
+  let g = `<rect x="0" y="0" width="${W}" height="${H}" fill="none"/>`;
+  for (const gy of [0, 0.25, 0.5, 0.75, 1]) {
+    g += `<line x1="${PL}" y1="${yOf(gy)}" x2="${W-PR}" y2="${yOf(gy)}" stroke="#232C3D" stroke-width="1"/>`;
+    g += `<text x="${PL-6}" y="${yOf(gy)+4}" fill="#5C6B82" font-size="10" text-anchor="end">${Math.round(gy*100)}%</text>`;
+  }
+  for (const q of SIZES) {
+    g += `<text x="${xOf(q)}" y="${H-10}" fill="#5C6B82" font-size="10" text-anchor="middle">${q >= 1000 ? '$'+(q/1000)+'k' : '$'+q}</text>`;
+  }
+  g += `<text x="${PL}" y="${H-10}" fill="#5C6B82" font-size="10"></text>`;
+  const lines = [
+    { f: 0, color: '#2DD4BF' }, { f: 0.5, color: '#FBBF24' }, { f: 0.75, color: '#FB7185' },
+  ];
+  if (Number.isFinite(L) && L > 0) {
+    for (const ln of lines) {
+      const pts = SIZES.map(q => `${xOf(q).toFixed(1)},${yOf(impact(q, L*(1-ln.f))).toFixed(1)}`).join(' ');
+      g += `<polyline points="${pts}" fill="none" stroke="${ln.color}" stroke-width="2"/>`;
+    }
+    const pq = +$('proposed').value || 0;
+    if (pq >= 100 && pq <= 20000) {
+      g += `<line x1="${xOf(pq)}" y1="${PT}" x2="${xOf(pq)}" y2="${H-PB}" stroke="#8B96A8" stroke-width="1" stroke-dasharray="4 3"/>`;
+      g += `<text x="${xOf(pq)}" y="${PT+10}" fill="#8B96A8" font-size="10" text-anchor="middle">proposed $${fmt(pq,0)}</text>`;
+      if (A.exitImpactValuePct != null) {
+        g += `<circle cx="${xOf(pq)}" cy="${yOf(A.exitImpactValuePct / 100)}" r="5" fill="#7DD3FC" stroke="#0B0E14" stroke-width="2"/>`;
+      } else if (A.exitImpactJup != null) {
+        g += `<circle cx="${xOf(pq)}" cy="${yOf(A.exitImpactJup)}" r="5" fill="#7DD3FC" stroke="#0B0E14" stroke-width="2"/>`;
+      }
+    }
+  } else {
+    g += `<text x="${W/2}" y="${H/2}" fill="#5C6B82" font-size="13" text-anchor="middle">No pool liquidity data — run an analysis.</text>`;
+  }
+  svg.innerHTML = g;
+}
+
+function setStatus(msg, isErr) {
+  $('status').textContent = msg;
+  $('status').className = isErr ? 'err' : '';
+}
+
+function readInputs() {
+  const r = { mint: $('mint').value.trim() };
+  for (const k of ['acct', 'proposed', 'riskPct', 'liqFloor', 'rtLimit', 'minAge']) {
+    const v = $(k).value.trim();
+    r[k] = v === '' ? NaN : Number(v);
+  }
+  return r;
+}
+function validInputs(x) {
+  return /^[1-9A-HJ-NP-Za-km-z]{32,44}$/.test(x.mint) && x.mint !== USDC_MINT &&
+    ['acct', 'proposed', 'riskPct', 'liqFloor', 'rtLimit', 'minAge'].every(k => Number.isFinite(x[k])) &&
+    x.acct > 0 && x.acct <= 1e9 && x.proposed >= 0.01 && x.proposed <= x.acct &&
+    Math.abs(x.proposed * 100 - Math.round(x.proposed * 100)) < 1e-5 &&
+    x.riskPct > 0 && x.riskPct <= 100 && x.liqFloor >= 0 &&
+    x.rtLimit >= 0 && x.rtLimit <= 100 && x.minAge >= 0;
+}
+const inputKey = x => JSON.stringify(x);
+function invalidate(msg) {
+  generation++;
+  A = null;
+  $('logTrade').disabled = true;
+  $('decision').style.display = 'none';
+  for (const id of ['m-price','m-chg','m-pool','m-liq','m-fdv','m-vol','m-age','m-supply',
+      'v-exists','v-mintauth','v-freezeauth','v-dec','m-score','m-src','p-entry','p-exit','p-rt',
+      'p-budget','p-proposed','p-maxsafe','s-exitval','s-loss','s-budget','liveTag']) $(id).textContent = '–';
+  $('m-score-note').textContent = '';
+  $('checks').innerHTML = '<p style="color:var(--mut);font-size:14px;margin:0">Run an analysis to see the checks. A failed rule is never averaged away by passing ones.</p>';
+  drawCurve();
+  if (msg) setStatus(msg);
+}
+
+function computeDecision() {
+  const inp = readInputs();
+  const B = inp.acct * inp.riskPct / 100;
+  const liqRemoved = (+$('sl-liq').value) / 100;
+  const decline = (+$('sl-dec').value) / 100;
+  $('sl-liq-v').textContent = $('sl-liq').value + '%';
+  $('sl-dec-v').textContent = $('sl-dec').value + '%';
+  if (!A) return;
+  if (!validInputs(inp) || A.inputKey !== inputKey(inp) || Date.now() - A.analyzedAt > 60000) {
+    invalidate('Inputs or quote snapshot changed/expired — Analyze again.');
+    return;
+  }
+  const mLoss = stressedLoss(inp.proposed, A.liq, liqRemoved, decline);
+  const exitVal = mLoss != null ? inp.proposed - mLoss : null;
+  $('s-exitval').textContent = exitVal != null ? fmtUSD(exitVal) : '–';
+  $('s-loss').textContent = mLoss != null ? fmtUSD(mLoss) : '–';
+  $('s-budget').textContent = fmtUSD(B);
+  $('p-budget').textContent = fmtUSD(B);
+  $('p-proposed').textContent = fmtUSD(inp.proposed);
+
+  // Q* under current stress settings: simulation cap within the loss budget
+  // only. A failed live round-trip check is a hard REJECT below — it is never
+  // "fixed" by shrinking Q* on a model.
+  const qStar = maxSafe(B, A.liq, liqRemoved, decline, inp.proposed);
+  $('p-maxsafe').textContent = qStar != null ? fmtUSD(qStar) : '–';
+
+  // Policy checks — each shown on its own; a fail is never hidden by passes.
+  const checks = [];
+  checks.push({ id: 'mint', label: 'Mint verified', ...checkMint() });
+  checks.push({ id: 'auth', label: 'Mint authority revoked', ...checkAuth() });
+  checks.push({ id: 'route', label: 'Exit route available (Jupiter)', ...checkRoute() });
+  checks.push({ id: 'liq', label: 'Minimum liquidity $' + fmt(inp.liqFloor, 0), ...checkLiq() });
+  checks.push({ id: 'rt', label: 'Round-trip cost ≤ ' + inp.rtLimit + '%', ...checkRt() });
+  checks.push({ id: 'stress', label: 'Stressed exit loss ≤ budget', ...checkStress(mLoss, B) });
+  checks.push({ id: 'age', label: 'Pool age ≥ ' + inp.minAge + 'd', ...checkAge() });
+  renderChecks(checks);
+
+  // Decision: structural fails REJECT; sizing fails RESIZE to Q*; else ACCEPT.
+  const structuralFail = checks.find(c => ['mint', 'route', 'liq', 'rt', 'age'].includes(c.id) && c.status === 'fail');
+  const sizingFail = checks.find(c => c.id === 'stress' && c.status === 'fail');
+  const d = $('decision'); d.style.display = 'flex';
+  const badge = $('d-badge'), why = $('d-why');
+  A.checks = checks;
+  A.qStar = qStar; A.budget = B; A.modeledLoss = mLoss;
+  if (structuralFail) {
+    badge.textContent = 'REJECT'; badge.className = 'd reject';
+    why.textContent = structuralFail.label + ' — ' + structuralFail.detail + '. Do not enter this trade.';
+    A.decision = 'REJECT';
+  } else if (sizingFail || (qStar != null && qStar < inp.proposed)) {
+    if (qStar != null && qStar >= 10) {
+      badge.textContent = 'RESIZE'; badge.className = 'd resize';
+      why.textContent = (sizingFail ? sizingFail.label + ' — ' + sizingFail.detail + '. ' : '') +
+        'Simulation cap under current stress: ' + fmtUSD(qStar) + ' (proposed ' + fmtUSD(inp.proposed) + '). Enter this size and Analyze again — not quote-verified at the resized size.';
+      A.decision = 'RESIZE';
+    } else {
+      badge.textContent = 'REJECT'; badge.className = 'd reject';
+      why.textContent = 'Simulation cap under stress is unavailable or under $10 — not worth trading.';
+      A.decision = 'REJECT';
+    }
+  } else {
+    badge.textContent = 'ACCEPT'; badge.className = 'd accept';
+    const warns = checks.filter(c => c.status === 'warn').map(c => c.label).join(', ');
+    why.textContent = 'All policy checks pass for this quote snapshot' + (warns ? ' (warnings noted: ' + warns + ')' : '') + '. Proposed ' + fmtUSD(inp.proposed) + ' is inside the risk budget under stress. Not a guarantee of execution.';
+    A.decision = 'ACCEPT';
+  }
+  $('logTrade').disabled = false;
+  drawCurve();
+}
+
+function checkMint() {
+  if (!A.mintInfo || A.mintInfo.ok !== true) return { status: 'fail', detail: 'mint verification unavailable (RPC)' };
+  if (!A.mintInfo.exists) return { status: 'fail', detail: 'mint account not found on Solana' };
+  if (A.mintInfo.isMint !== true) return { status: 'fail', detail: A.mintInfo.reason || 'account is not a token mint' };
+  if (A.mintInfo.initialized !== true) return { status: 'fail', detail: 'mint account not initialized' };
+  if (!Number.isInteger(A.mintInfo.decimals) || A.mintInfo.decimals < 0 || A.mintInfo.decimals > 255)
+    return { status: 'fail', detail: 'invalid mint decimals' };
+  return { status: 'pass', detail: 'token mint (' + (A.mintInfo.program || 'spl-token') + '), ' + A.mintInfo.decimals + ' decimals' };
+}
+function checkAuth() {
+  if (!A.mintInfo || !A.mintInfo.isMint) return { status: 'fail', detail: 'no mint to check' };
+  const a = A.mintInfo.mintAuthority;
+  if (a.revoked) return { status: 'pass', detail: 'revoked — no new supply can be minted' };
+  return { status: 'warn', detail: 'still set (' + short(a.address) + ') — supply can increase' };
+}
+function checkRoute() {
+  if (A.entryQuoteOk && A.exitQuoteOk) return { status: 'pass', detail: 'paired Jupiter quotes, ' + (A.exitRouteLabel || 'route found') };
+  return { status: 'fail', detail: A.quoteError || 'entry/exit quote unavailable — exit may be impossible' };
+}
+function checkLiq() {
+  const inp = readInputs();
+  if (!Number.isFinite(A.liq) || A.liq <= 0) return { status: 'fail', detail: 'missing or zero pool reserve' };
+  if (A.liq >= inp.liqFloor) return { status: 'pass', detail: fmtUSD(A.liq) + ' reserve' };
+  return { status: 'fail', detail: fmtUSD(A.liq) + ' reserve, below floor' };
+}
+function checkRt() {
+  const inp = readInputs();
+  const rt = A.roundTripPct;
+  if (!Number.isFinite(rt)) return { status: 'fail', detail: 'paired live quotes unavailable' };
+  if (rt <= inp.rtLimit) return { status: 'pass', detail: fmt(rt) + '% round-trip (paired quotes)' };
+  return { status: 'fail', detail: fmt(rt) + '% round-trip (paired quotes) exceeds ' + inp.rtLimit + '% — hard reject, not resizable on a model' };
+}
+function checkStress(mLoss, B) {
+  if (!Number.isFinite(mLoss)) return { status: 'fail', detail: 'simulation unavailable (missing liquidity)' };
+  if (mLoss <= B) return { status: 'pass', detail: 'modeled loss ' + fmtUSD(mLoss) + ' ≤ budget ' + fmtUSD(B) };
+  return { status: 'fail', detail: 'modeled loss ' + fmtUSD(mLoss) + ' exceeds budget ' + fmtUSD(B) };
+}
+function checkAge() {
+  const inp = readInputs();
+  if (!Number.isFinite(A.poolAgeDays) || A.poolAgeDays < 0) return { status: 'fail', detail: 'missing or invalid pool age' };
+  if (A.poolAgeDays >= inp.minAge) return { status: 'pass', detail: fmt(A.poolAgeDays, 1) + ' days old' };
+  return { status: 'fail', detail: 'pool only ' + fmt(A.poolAgeDays, 1) + ' days old' };
+}
+
+function renderChecks(checks) {
+  $('checks').innerHTML = checks.map(c => {
+    const st = ['pass', 'warn', 'fail'].includes(c.status) ? c.status : 'fail';
+    return `<div class="check"><span class="badge ${st}">${st.toUpperCase()}</span><span>${esc(c.label)}</span><span class="det">${esc(c.detail)}</span></div>`;
+  }).join('');
+}
+
+async function jupQuote(inputMint, outputMint, amount) {
+  const q = new URLSearchParams({ inputMint, outputMint, amount: String(amount), slippageBps: '50' });
+  return j('/api/jupiter/quote?' + q.toString());
+}
+function rawPositive(x) {
+  return typeof x === 'string' && /^\d{1,20}$/.test(x) && BigInt(x) > 0n && BigInt(x) <= 18446744073709551615n;
+}
+function validQuote(q, i, o, amt) {
+  return q && q.inputMint === i && q.outputMint === o && q.swapMode === 'ExactIn' &&
+    rawPositive(q.inAmount) && BigInt(q.inAmount) === BigInt(amt) &&
+    rawPositive(q.outAmount) && Array.isArray(q.routePlan) && q.routePlan.length > 0;
+}
+// Jupiter priceImpactPct is a fraction: 0.01 means 1%. Report only, never policy.
+function reportedImpact(q) {
+  const x = q && q.priceImpactPct;
+  if (x == null || x === '') return null;
+  const n = Number(x);
+  return Number.isFinite(n) && n >= 0 && n <= 1 ? n : null;
+}
+
+$('go').onclick = async () => {
+  const inp = readInputs();
+  if (!validInputs(inp)) {
+    setStatus('Invalid inputs — use a non-USDC mint, a valid USD amount within the portfolio, and sane policy limits.', true);
+    return;
+  }
+  invalidate('Fetching live data: Solana RPC mint check + pools + Jupiter quotes…');
+  const gen = generation;
+  const started = Date.now();
+  try {
+    const [mintInfo, pools] = await Promise.all([
+      j('/api/mint/' + inp.mint).catch(() => ({ ok: false })),
+      j('/api/pools?mint=' + inp.mint).catch(e => ({ ok: false, error: String(e.message || e) })),
+    ]);
+    if (gen !== generation) return; // inputs changed or a newer analysis started
+    const top = pools && pools.ok ? pools.top : null;
+    const baseSide = top && top.tokenIsBase !== false;
+    const age = top && top.createdAt ? (Date.now() - Date.parse(top.createdAt)) / 86400000 : null;
+    const next = {
+      mint: inp.mint, inputKey: inputKey(inp), analyzedAt: started, mintInfo,
+      liq: top && Number.isFinite(top.liquidityUsd) ? top.liquidityUsd : null,
+      price: baseSide && top.priceUsd != null ? top.priceUsd : null,
+      poolAgeDays: Number.isFinite(age) && age >= 0 ? age : null,
+      decimals: mintInfo && mintInfo.decimals != null ? mintInfo.decimals : null,
+      pool: top, poolSource: pools && pools.source, poolCount: pools && pools.poolCount,
+      chg24: baseSide ? top.chg24h : null, mcap: baseSide ? top.marketCapUsd : null,
+      vol24: top ? top.volume24hUsd : null, fdv: baseSide ? top.fdvUsd : null,
+      entryQuoteOk: false, exitQuoteOk: false, entryImpactJup: null, exitImpactJup: null,
+      exitImpactValuePct: null, exitRouteLabel: '', roundTripPct: null,
+      roundTripModeled: false, quoteError: null, quoteTs: null, quoteAmounts: null,
+    };
+
+    // Paired live quotes only: buy with the proposed USDC, then sell the exact
+    // acquired amount back. No modeled amount ever stands in for a quote.
+    if (mintInfo && mintInfo.ok && mintInfo.isMint && mintInfo.initialized) {
+      try {
+        const amount = String(Math.round(inp.proposed * 1e6));
+        const entry = await jupQuote(USDC_MINT, inp.mint, amount);
+        if (!validQuote(entry, USDC_MINT, inp.mint, amount)) throw new Error('invalid entry quote');
+        next.entryQuoteOk = true;
+        next.entryImpactJup = reportedImpact(entry);
+        if (next.decimals != null) {
+          next.impliedPrice = inp.proposed / (Number(entry.outAmount) / Math.pow(10, next.decimals));
+          if (next.price == null) next.price = next.impliedPrice;
+        }
+        const exit = await jupQuote(inp.mint, USDC_MINT, entry.outAmount);
+        if (!validQuote(exit, inp.mint, USDC_MINT, entry.outAmount)) throw new Error('invalid exit quote');
+        next.exitQuoteOk = true;
+        next.exitImpactJup = reportedImpact(exit);
+        next.exitRouteLabel = exit.routePlan.map(r => r.swapInfo && r.swapInfo.label)
+          .filter(x => typeof x === 'string').join(' → ') || 'route found';
+        next.exitOutUsd = Number(exit.outAmount) / 1e6;
+        // Value-based round-trip from exact quote amounts (USDC ≈ USD).
+        next.roundTripPct = (Number(entry.inAmount) - Number(exit.outAmount)) / Number(entry.inAmount) * 100;
+        const acquiredValueUsd = (next.decimals != null && next.price != null)
+          ? (Number(entry.outAmount) / Math.pow(10, next.decimals)) * next.price : null;
+        next.exitImpactValuePct = acquiredValueUsd != null && acquiredValueUsd > 0
+          ? (acquiredValueUsd - next.exitOutUsd) / acquiredValueUsd * 100 : null;
+        next.quoteTs = new Date().toISOString();
+        next.quoteAmounts = { entryIn: entry.inAmount, entryOut: entry.outAmount, exitIn: exit.inAmount, exitOut: exit.outAmount };
+      } catch (e) {
+        next.quoteError = 'Paired quotes unavailable: ' + String(e.message || e);
+      }
+    } else {
+      next.quoteError = 'Mint not verified — quotes skipped';
+    }
+    if (gen !== generation || inputKey(readInputs()) !== inputKey(inp)) return;
+    A = next;
+    renderMarket();
+    computeDecision();
+    startLive();
+    if (A) setStatus('Live analysis complete. ' +
+      (pools && pools.ok ? 'Pool data: ' + pools.source + ' (' + (pools.poolCount || 0) + ' pools). ' : 'Pool data unavailable. ') +
+      (A.exitQuoteOk ? 'Paired Jupiter quotes found.' : 'No paired Jupiter quotes — see policy checks.'));
+  } catch (e) {
+    if (gen === generation) invalidate('Analysis unavailable; retry.');
+  }
+};
+
+function renderMarket() {
+  $('m-price').textContent = fmtPrice(A.price);
+  const chg = $('m-chg');
+  chg.textContent = A.chg24 != null ? pct(A.chg24) + ' 24h' : '';
+  chg.className = 'mono ' + (A.chg24 >= 0 ? 'chg-up' : 'chg-dn');
+  $('m-pool').textContent = A.pool ? (A.pool.name || short(A.pool.address)) + (A.pool.dex ? ' · ' + A.pool.dex : '') + (A.pool.tokenIsBase === false ? ' (quote side)' : '') : 'no pool found';
+  $('m-liq').textContent = A.liq != null ? fmtUSD(A.liq) : '–';
+  $('m-fdv').textContent = (A.fdv != null ? fmtUSD(A.fdv) : '–') + ' / ' + (A.mcap != null ? fmtUSD(A.mcap) : '–');
+  $('m-vol').textContent = A.vol24 != null ? fmtUSD(A.vol24) : '–';
+  $('m-age').textContent = A.poolAgeDays != null ? fmt(A.poolAgeDays, 1) + ' days' : '–';
+  $('m-supply').textContent = A.mintInfo && A.mintInfo.supply ? '≈' + fmt(Number(A.mintInfo.supply.uiAmount), 0) + ' (' + A.mintInfo.supply.decimals + ' dp)' : '–';
+  const v = A.mintInfo || {};
+  $('v-exists').textContent = v.ok !== true ? 'RPC unavailable' : v.exists ? (v.isMint ? 'token mint ✓' : 'account exists, not a mint') : 'not found';
+  $('v-mintauth').textContent = !v.isMint ? '–' : (v.mintAuthority.revoked ? 'revoked ✓' : 'SET — ' + short(v.mintAuthority.address));
+  $('v-mintauth').style.color = !v.isMint ? '' : (v.mintAuthority.revoked ? 'var(--ok)' : 'var(--warn)');
+  $('v-freezeauth').textContent = !v.isMint ? '–' : (v.freezeAuthority.revoked ? 'revoked ✓' : 'SET — ' + short(v.freezeAuthority.address));
+  $('v-freezeauth').style.color = !v.isMint ? '' : (v.freezeAuthority.revoked ? 'var(--ok)' : 'var(--warn)');
+  $('v-dec').textContent = v.decimals != null ? String(v.decimals) : '–';
+  const s = riskScore({ chg24: A.chg24, vol24: A.vol24, mcap: A.mcap });
+  $('m-score').textContent = s.score;
+  $('m-score-note').textContent = '— ' + s.reasons.join(' · ');
+  $('m-src').textContent = 'Pool data source: ' + (A.poolSource || '—') + (A.poolSource === 'geckoterminal-public' ? ' (CoinGecko DEX service, public API — static demo, no key)' : '') + (A.poolCount != null ? ' · ' + A.poolCount + ' pools' : '');
+  $('p-entry').textContent = A.entryImpactJup != null ? fmt(A.entryImpactJup * 100) + '% (reported quote)' : 'no route';
+  $('p-exit').textContent = A.exitImpactValuePct != null ? fmt(A.exitImpactValuePct) + '% (value)' : (A.exitImpactJup != null ? fmt(A.exitImpactJup * 100) + '% (reported quote)' : 'no route');
+  $('p-rt').textContent = A.roundTripPct != null ? fmt(A.roundTripPct, 4) + '% (paired quotes)' : 'unavailable';
+}
+
+let ticking = false;
+async function tickLive() {
+  if (ticking) return;
+  ticking = true;
+  const snap = A, gen = generation;
+  try {
+    const live = await j('/api/live' + (snap ? '?mint=' + snap.mint : ''));
+    if (live.solUsd != null) {
+      $('solPrice').textContent = '$' + fmt(live.solUsd);
+      $('solChg').textContent = live.solChg != null ? pct(live.solChg) + ' 24h · ' + (live.solSource || '') : '';
+      $('solChg').className = live.solChg >= 0 ? 'chg-up' : 'chg-dn';
+    } else {
+      $('solPrice').textContent = 'unavailable';
+      $('solChg').textContent = '';
+    }
+    if (snap && gen === generation && A === snap) {
+      $('liveTag').textContent = live.priceUsd == null
+        ? 'ticker unavailable; analysis snapshot unchanged'
+        : '● ticker ' + fmtPrice(live.priceUsd) + ' · ' + (live.poolSource || '') + ' · polled ' +
+          new Date(live.ts).toLocaleTimeString('en-SG', { hour12: false });
+    }
+  } catch (e) {
+    $('solPrice').textContent = 'unavailable';
+    if (gen === generation) $('liveTag').textContent = 'ticker unavailable';
+  } finally { ticking = false; }
+}
+
+function startLive() {
+  if (liveTimer !== null) return;
+  tickLive();
+  liveTimer = setInterval(tickLive, 20000); // 20s polling; no WebSocket implemented
+}
+
+$('sl-liq').oninput = computeDecision;
+$('sl-dec').oninput = computeDecision;
+for (const id of ['mint', 'acct', 'proposed', 'riskPct', 'liqFloor', 'rtLimit', 'minAge']) {
+  $(id).addEventListener('input', () => invalidate('Inputs changed — Analyze again.'));
+}
+setInterval(() => {
+  if (A && Date.now() - A.analyzedAt > 60000) invalidate('Quote snapshot expired — Analyze again.');
+}, 1000);
+
+document.querySelectorAll('.try a').forEach(a => {
+  a.onclick = () => { $('mint').value = a.dataset.mint; $('go').click(); };
+});
+
+$('logTrade').onclick = async () => {
+  if (!A || !A.decision || A.inputKey !== inputKey(readInputs()) || Date.now() - A.analyzedAt > 60000) {
+    invalidate('Analyze again before logging.');
+    return;
+  }
+  try {
+    const t = await fetch('/api/paper-trades', {
+      method: 'POST', headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({
+        mint: A.mint, symbol: A.pool && A.pool.tokenIsBase !== false && A.pool.name ? A.pool.name.split(' /')[0] : null,
+        decision: A.decision, proposedUsd: readInputs().proposed, maxSafeUsd: A.qStar,
+        budgetUsd: A.budget, modeledLossUsd: A.modeledLoss,
+        checks: (A.checks || []).map(c => ({ id: c.id, status: c.status, detail: c.detail })),
+        note: 'stress: ' + $('sl-liq').value + '% liq removed, ' + $('sl-dec').value + '% decline',
+      }),
+    }).then(r => r.json());
+    if (t && t.ok) { setStatus('Paper trade logged (' + t.trade.id + ').'); loadTrades(); }
+    else setStatus('Could not log paper trade.', true);
+  } catch (e) { setStatus('Could not log paper trade: ' + e.message, true); }
+};
+
+async function loadTrades() {
+  try {
+    const d = await j('/api/paper-trades');
+    const list = d.trades || [];
+    if (!list.length) { $('tradeLog').innerHTML = '<p style="color:var(--mut);font-size:13px;margin:0">No paper trades logged yet.</p>'; return; }
+    $('tradeLog').innerHTML = '<table class="log"><tr><th>Time</th><th>Token</th><th>Decision</th><th>Proposed → Q*</th><th>Modeled loss</th></tr>' +
+      list.slice(0, 10).map(t =>
+        `<tr><td class="mono">${esc(new Date(t.ts).toLocaleString('en-SG', { hour12: false }))}</td><td class="mono">${esc(t.symbol || short(t.mint))}</td>` +
+        `<td><b style="color:${t.decision === 'ACCEPT' ? 'var(--ok)' : t.decision === 'RESIZE' ? 'var(--warn)' : 'var(--bad)'}">${esc(t.decision)}</b></td>` +
+        `<td class="mono">${fmtUSD(t.proposedUsd)} → ${fmtUSD(t.maxSafeUsd)}</td><td class="mono">${fmtUSD(t.modeledLossUsd)}</td></tr>`
+      ).join('') + '</table>';
+  } catch (e) { /* ignore */ }
+}
+
+$('walletGo').onclick = async () => {
+  const w = $('wallet').value.trim();
+  if (!/^[1-9A-HJ-NP-Za-km-z]{32,44}$/.test(w)) { $('walletOut').innerHTML = '<p style="color:var(--bad)">Not a Solana address.</p>'; return; }
+  $('walletOut').innerHTML = '<p style="color:var(--mut)">Reading token accounts (read-only)…</p>';
+  try {
+    const d = await j('/api/wallet/' + w);
+    if (!d.accounts.length) { $('walletOut').innerHTML = '<p style="color:var(--mut)">No token accounts with a balance found for this wallet.</p>'; return; }
+    $('walletOut').innerHTML = d.accounts.slice(0, 25).map(a => {
+      const isCurrent = A && a.mint === A.mint;
+      const usd = isCurrent && A.price != null ? ' ≈ ' + fmtUSD(a.uiAmount * A.price) : '';
+      return `<div class="row"><span class="mono">${esc(a.mint)}</span><span class="mono ${isCurrent ? 'hl' : ''}">${fmt(a.uiAmount, 2)}${usd}${isCurrent ? ' ← analyzed token' : ''}</span></div>`;
+    }).join('') + (d.count > 25 ? `<p class="note">Showing 25 of ${d.count} token accounts.</p>` : '');
+  } catch (e) { $('walletOut').textContent = 'Wallet lookup failed: ' + e.message; }
+};
+
+// boot
+(async () => {
+  try {
+    const h = await j('/api/health');
+    $('apiMode').textContent = 'static demo · pools: GeckoTerminal public · no API key';
+    $('apiMode').className = 'pill warn';
+  } catch (e) { $('apiMode').textContent = 'API: unreachable'; }
+  drawCurve();
+  loadTrades();
+  startLive();
+})();
+</script>
+</body>
+</html>
