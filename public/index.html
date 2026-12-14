@@ -152,9 +152,9 @@
       <h2>02 / <b>Exit Depth</b> — the Exit Curve</h2>
       <div id="curveWrap"><svg id="curve" width="100%" height="280" viewBox="0 0 560 280" role="img" aria-label="Exit curve chart"></svg></div>
       <div class="legend">
-        <span><i style="background:#2DD4BF"></i>Current liquidity</span>
-        <span><i style="background:#FBBF24"></i>50% liquidity removed</span>
-        <span><i style="background:#FB7185"></i>75% liquidity removed</span>
+        <span><i style="background:#2DD4BF"></i>Current liquidity (simulation)</span>
+        <span><i style="background:#FBBF24"></i>50% liquidity removed (simulation)</span>
+        <span><i style="background:#FB7185"></i>75% liquidity removed (simulation)</span>
         <span><i style="background:#7DD3FC"></i>● Jupiter live exit quote</span>
       </div>
       <div class="sec">
@@ -162,11 +162,11 @@
         <div class="slider-row"><span>Liquidity removed</span><input type="range" id="sl-liq" min="0" max="75" step="25" value="50"><output id="sl-liq-v" class="mono">50%</output></div>
         <div class="slider-row"><span>Token price decline</span><input type="range" id="sl-dec" min="0" max="50" step="5" value="20"><output id="sl-dec-v" class="mono">20%</output></div>
         <div class="num-row">
-          <div class="n"><b class="mono" id="s-exitval">–</b><span>Modeled exit value</span></div>
-          <div class="n"><b class="mono" id="s-loss">–</b><span>Modeled loss (stressed)</span></div>
+          <div class="n"><b class="mono" id="s-exitval">–</b><span>Simulation exit value</span></div>
+          <div class="n"><b class="mono" id="s-loss">–</b><span>Simulation loss (stressed)</span></div>
           <div class="n"><b class="mono" id="s-budget">–</b><span>Loss budget</span></div>
         </div>
-        <p class="note">Modeled on a constant-product pool: exit impact = (2Q/L) / (1 + 2Q/L), L = pool reserve. Stressed exit value = Q × (1 − decline) × (1 − impact at stressed L). This is a simulation with disclosed assumptions — not a live quote.</p>
+        <p class="note">Simulation on a constant-product pool: exit impact = (2Q/L) / (1 + 2Q/L), L = pool reserve. Stressed exit value = Q × (1 − decline) × (1 − impact at stressed L). Log-size axis $100–$20,000; proposed marker shown only within range. This is a simulation with disclosed assumptions — not a live quote. Quote figures are in the Risk Engine.</p>
       </div>
     </div>
 
@@ -179,7 +179,7 @@
         <div class="num-row">
           <div class="n"><b class="mono" id="p-budget">–</b><span>Risk budget (portfolio × tolerance)</span></div>
           <div class="n"><b class="mono" id="p-proposed">–</b><span>Proposed</span></div>
-          <div class="n"><b class="mono" id="p-maxsafe">–</b><span>Max safe position Q*</span></div>
+          <div class="n"><b class="mono" id="p-maxsafe">–</b><span>Simulation cap Q* (budget only)</span></div>
         </div>
         <div class="num-row">
           <div class="n"><b class="mono" id="p-entry">–</b><span>Entry impact (Jupiter live)</span></div>
@@ -227,8 +227,11 @@ const short = s => s && s.length > 12 ? s.slice(0, 6) + '…' + s.slice(-4) : (s
 const pct = (x, d=2) => x == null || !isFinite(x) ? '–' : (x >= 0 ? '+' : '') + fmt(x, d) + '%';
 const SIZES = [100, 250, 500, 1000, 2500, 5000, 10000, 20000];
 
+const USDC_MINT = 'EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v';
+const esc = x => String(x ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 let A = null;          // current analysis
 let liveTimer = null;
+let generation = 0;    // bumped on input change / new analysis; stale async results are dropped
 
 async function j(url) {
   const r = await fetch(url);
@@ -239,25 +242,25 @@ async function j(url) {
 
 // ---- model (constant-product, disclosed assumptions) ----
 function impact(Q, L) {
-  if (!L || L <= 0 || Q <= 0) return null;
+  if (!Number.isFinite(Q) || Q < 0 || !Number.isFinite(L) || L <= 0) return null;
   const x = 2 * Q / L;
   return x / (1 + x); // fraction lost to price impact when selling Q into the pool
 }
 function stressedLoss(Q, L, liqRemoved, decline) {
-  const Ls = L * (1 - liqRemoved);
-  const imp = impact(Q, Ls);
-  if (imp == null) return null;
-  return Q - Q * (1 - decline) * (1 - imp);
+  if (![liqRemoved, decline].every(Number.isFinite) || liqRemoved < 0 || liqRemoved >= 1 || decline < 0 || decline > 1) return null;
+  const imp = impact(Q, L * (1 - liqRemoved));
+  return imp === null ? null : Q - Q * (1 - decline) * (1 - imp);
 }
 function maxSafe(B, L, liqRemoved, decline, cap) {
-  // largest Q <= cap with stressedLoss(Q) <= B (binary search; loss is increasing in Q)
-  if (stressedLoss(cap, L, liqRemoved, decline) <= B) return cap;
-  let lo = 0, hi = cap;
-  for (let i = 0; i < 40; i++) {
-    const mid = (lo + hi) / 2;
-    if (stressedLoss(mid, L, liqRemoved, decline) <= B) lo = mid; else hi = mid;
+  // Largest Q <= cap (to the cent) whose simulated stressed loss stays in budget.
+  if (!Number.isFinite(B) || B < 0 || !Number.isFinite(cap) || cap < 0 ||
+      stressedLoss(0, L, liqRemoved, decline) === null) return null;
+  let lo = 0, hi = Math.floor(cap * 100);
+  while (lo < hi) {
+    const mid = Math.ceil((lo + hi) / 2);
+    if (stressedLoss(mid / 100, L, liqRemoved, decline) <= B) lo = mid; else hi = mid - 1;
   }
-  return lo;
+  return lo / 100;
 }
 
 // ---- secondary risk score (kept only as a secondary signal) ----
@@ -287,10 +290,10 @@ function drawCurve() {
   const W = 560, H = 280, PL = 46, PR = 12, PT = 14, PB = 30;
   const iw = W - PL - PR, ih = H - PT - PB;
   const xOf = q => PL + (Math.log10(q) - 2) / (Math.log10(20000) - 2) * iw;
-  const yOf = imp => PT + (1 - Math.min(imp, 0.6) / 0.6) * ih;
+  const yOf = imp => PT + (1 - Math.max(0, Math.min(1, imp))) * ih;
   const L = A && A.liq;
   let g = `<rect x="0" y="0" width="${W}" height="${H}" fill="none"/>`;
-  for (const gy of [0, 0.15, 0.3, 0.45, 0.6]) {
+  for (const gy of [0, 0.25, 0.5, 0.75, 1]) {
     g += `<line x1="${PL}" y1="${yOf(gy)}" x2="${W-PR}" y2="${yOf(gy)}" stroke="#232C3D" stroke-width="1"/>`;
     g += `<text x="${PL-6}" y="${yOf(gy)+4}" fill="#5C6B82" font-size="10" text-anchor="end">${Math.round(gy*100)}%</text>`;
   }
@@ -301,20 +304,20 @@ function drawCurve() {
   const lines = [
     { f: 0, color: '#2DD4BF' }, { f: 0.5, color: '#FBBF24' }, { f: 0.75, color: '#FB7185' },
   ];
-  if (L) {
+  if (Number.isFinite(L) && L > 0) {
     for (const ln of lines) {
-      const pts = SIZES.map(q => `${xOf(q).toFixed(1)},${yOf(impact(q, L*(1-ln.f)) || 0).toFixed(1)}`).join(' ');
+      const pts = SIZES.map(q => `${xOf(q).toFixed(1)},${yOf(impact(q, L*(1-ln.f))).toFixed(1)}`).join(' ');
       g += `<polyline points="${pts}" fill="none" stroke="${ln.color}" stroke-width="2"/>`;
     }
     const pq = +$('proposed').value || 0;
-    if (pq > 0) {
-      g += `<line x1="${xOf(Math.min(Math.max(pq,100),20000))}" y1="${PT}" x2="${xOf(Math.min(Math.max(pq,100),20000))}" y2="${H-PB}" stroke="#8B96A8" stroke-width="1" stroke-dasharray="4 3"/>`;
-      g += `<text x="${xOf(Math.min(Math.max(pq,100),20000))}" y="${PT+10}" fill="#8B96A8" font-size="10" text-anchor="middle">proposed $${fmt(pq,0)}</text>`;
-    }
-    if (A.exitImpactValuePct != null && pq > 0) {
-      g += `<circle cx="${xOf(Math.min(Math.max(pq,100),20000))}" cy="${yOf(A.exitImpactValuePct / 100)}" r="5" fill="#7DD3FC" stroke="#0B0E14" stroke-width="2"/>`;
-    } else if (A.exitImpactJup != null && pq > 0) {
-      g += `<circle cx="${xOf(Math.min(Math.max(pq,100),20000))}" cy="${yOf(A.exitImpactJup)}" r="5" fill="#7DD3FC" stroke="#0B0E14" stroke-width="2"/>`;
+    if (pq >= 100 && pq <= 20000) {
+      g += `<line x1="${xOf(pq)}" y1="${PT}" x2="${xOf(pq)}" y2="${H-PB}" stroke="#8B96A8" stroke-width="1" stroke-dasharray="4 3"/>`;
+      g += `<text x="${xOf(pq)}" y="${PT+10}" fill="#8B96A8" font-size="10" text-anchor="middle">proposed $${fmt(pq,0)}</text>`;
+      if (A.exitImpactValuePct != null) {
+        g += `<circle cx="${xOf(pq)}" cy="${yOf(A.exitImpactValuePct / 100)}" r="5" fill="#7DD3FC" stroke="#0B0E14" stroke-width="2"/>`;
+      } else if (A.exitImpactJup != null) {
+        g += `<circle cx="${xOf(pq)}" cy="${yOf(A.exitImpactJup)}" r="5" fill="#7DD3FC" stroke="#0B0E14" stroke-width="2"/>`;
+      }
     }
   } else {
     g += `<text x="${W/2}" y="${H/2}" fill="#5C6B82" font-size="13" text-anchor="middle">No pool liquidity data — run an analysis.</text>`;
@@ -328,15 +331,34 @@ function setStatus(msg, isErr) {
 }
 
 function readInputs() {
-  return {
-    mint: $('mint').value.trim(),
-    acct: +$('acct').value || 0,
-    proposed: +$('proposed').value || 0,
-    riskPct: +$('riskPct').value || 0,
-    liqFloor: +$('liqFloor').value || 0,
-    rtLimit: +$('rtLimit').value || 0,
-    minAge: +$('minAge').value || 0,
-  };
+  const r = { mint: $('mint').value.trim() };
+  for (const k of ['acct', 'proposed', 'riskPct', 'liqFloor', 'rtLimit', 'minAge']) {
+    const v = $(k).value.trim();
+    r[k] = v === '' ? NaN : Number(v);
+  }
+  return r;
+}
+function validInputs(x) {
+  return /^[1-9A-HJ-NP-Za-km-z]{32,44}$/.test(x.mint) && x.mint !== USDC_MINT &&
+    ['acct', 'proposed', 'riskPct', 'liqFloor', 'rtLimit', 'minAge'].every(k => Number.isFinite(x[k])) &&
+    x.acct > 0 && x.acct <= 1e9 && x.proposed >= 0.01 && x.proposed <= x.acct &&
+    Math.abs(x.proposed * 100 - Math.round(x.proposed * 100)) < 1e-5 &&
+    x.riskPct > 0 && x.riskPct <= 100 && x.liqFloor >= 0 &&
+    x.rtLimit >= 0 && x.rtLimit <= 100 && x.minAge >= 0;
+}
+const inputKey = x => JSON.stringify(x);
+function invalidate(msg) {
+  generation++;
+  A = null;
+  $('logTrade').disabled = true;
+  $('decision').style.display = 'none';
+  for (const id of ['m-price','m-chg','m-pool','m-liq','m-fdv','m-vol','m-age','m-supply',
+      'v-exists','v-mintauth','v-freezeauth','v-dec','m-score','m-src','p-entry','p-exit','p-rt',
+      'p-budget','p-proposed','p-maxsafe','s-exitval','s-loss','s-budget','liveTag']) $(id).textContent = '–';
+  $('m-score-note').textContent = '';
+  $('checks').innerHTML = '<p style="color:var(--mut);font-size:14px;margin:0">Run an analysis to see the checks. A failed rule is never averaged away by passing ones.</p>';
+  drawCurve();
+  if (msg) setStatus(msg);
 }
 
 function computeDecision() {
@@ -347,7 +369,11 @@ function computeDecision() {
   $('sl-liq-v').textContent = $('sl-liq').value + '%';
   $('sl-dec-v').textContent = $('sl-dec').value + '%';
   if (!A) return;
-  const mLoss = A.liq != null ? stressedLoss(inp.proposed, A.liq, liqRemoved, decline) : null;
+  if (!validInputs(inp) || A.inputKey !== inputKey(inp) || Date.now() - A.analyzedAt > 60000) {
+    invalidate('Inputs or quote snapshot changed/expired — Analyze again.');
+    return;
+  }
+  const mLoss = stressedLoss(inp.proposed, A.liq, liqRemoved, decline);
   const exitVal = mLoss != null ? inp.proposed - mLoss : null;
   $('s-exitval').textContent = exitVal != null ? fmtUSD(exitVal) : '–';
   $('s-loss').textContent = mLoss != null ? fmtUSD(mLoss) : '–';
@@ -355,17 +381,10 @@ function computeDecision() {
   $('p-budget').textContent = fmtUSD(B);
   $('p-proposed').textContent = fmtUSD(inp.proposed);
 
-  // Q* under current stress settings (also re-checked against round-trip limit)
-  let qStar = null;
-  if (A.liq != null && B > 0) qStar = maxSafe(B, A.liq, liqRemoved, decline, inp.proposed);
-  if (qStar != null) {
-    // shrink further until the modeled round-trip at Q* is within the limit
-    for (let guard = 0; guard < 40 && qStar > 10; guard++) {
-      const rt = roundTripAt(qStar);
-      if (rt == null || rt <= inp.rtLimit) break;
-      qStar *= 0.8;
-    }
-  }
+  // Q* under current stress settings: simulation cap within the loss budget
+  // only. A failed live round-trip check is a hard REJECT below — it is never
+  // "fixed" by shrinking Q* on a model.
+  const qStar = maxSafe(B, A.liq, liqRemoved, decline, inp.proposed);
   $('p-maxsafe').textContent = qStar != null ? fmtUSD(qStar) : '–';
 
   // Policy checks — each shown on its own; a fail is never hidden by passes.
@@ -380,8 +399,8 @@ function computeDecision() {
   renderChecks(checks);
 
   // Decision: structural fails REJECT; sizing fails RESIZE to Q*; else ACCEPT.
-  const structuralFail = checks.find(c => ['mint', 'route', 'liq', 'age'].includes(c.id) && c.status === 'fail');
-  const sizingFail = checks.find(c => ['rt', 'stress'].includes(c.id) && c.status === 'fail');
+  const structuralFail = checks.find(c => ['mint', 'route', 'liq', 'rt', 'age'].includes(c.id) && c.status === 'fail');
+  const sizingFail = checks.find(c => c.id === 'stress' && c.status === 'fail');
   const d = $('decision'); d.style.display = 'flex';
   const badge = $('d-badge'), why = $('d-why');
   A.checks = checks;
@@ -394,36 +413,30 @@ function computeDecision() {
     if (qStar != null && qStar >= 10) {
       badge.textContent = 'RESIZE'; badge.className = 'd resize';
       why.textContent = (sizingFail ? sizingFail.label + ' — ' + sizingFail.detail + '. ' : '') +
-        'Max safe position under current stress: ' + fmtUSD(qStar) + ' (proposed ' + fmtUSD(inp.proposed) + ').';
+        'Simulation cap under current stress: ' + fmtUSD(qStar) + ' (proposed ' + fmtUSD(inp.proposed) + '). Enter this size and Analyze again — not quote-verified at the resized size.';
       A.decision = 'RESIZE';
     } else {
       badge.textContent = 'REJECT'; badge.className = 'd reject';
-      why.textContent = 'Max safe position under stress is under $10 — not worth trading.';
+      why.textContent = 'Simulation cap under stress is unavailable or under $10 — not worth trading.';
       A.decision = 'REJECT';
     }
   } else {
     badge.textContent = 'ACCEPT'; badge.className = 'd accept';
     const warns = checks.filter(c => c.status === 'warn').map(c => c.label).join(', ');
-    why.textContent = 'All policy checks pass' + (warns ? ' (warnings noted: ' + warns + ')' : '') + '. Proposed ' + fmtUSD(inp.proposed) + ' is inside the risk budget under stress.';
+    why.textContent = 'All policy checks pass for this quote snapshot' + (warns ? ' (warnings noted: ' + warns + ')' : '') + '. Proposed ' + fmtUSD(inp.proposed) + ' is inside the risk budget under stress. Not a guarantee of execution.';
     A.decision = 'ACCEPT';
   }
   $('logTrade').disabled = false;
   drawCurve();
 }
 
-function roundTripAt(q) {
-  // modeled round-trip at size q: entry impact (Jupiter, scaled) + modeled exit impact
-  if (A.liq == null) return null;
-  const entry = A.entryImpactJup != null ? A.entryImpactJup * (q / Math.max(readInputs().proposed, 1)) : null;
-  const exit = impact(q, A.liq);
-  if (entry == null && exit == null) return null;
-  return (entry || 0) * 100 + (exit || 0) * 100;
-}
-
 function checkMint() {
-  if (!A.mintInfo || !A.mintInfo.exists) return { status: 'fail', detail: 'mint account not found on Solana' };
-  if (!A.mintInfo.isMint) return { status: 'fail', detail: A.mintInfo.reason || 'account is not a token mint' };
-  if (!A.mintInfo.initialized) return { status: 'fail', detail: 'mint account not initialized' };
+  if (!A.mintInfo || A.mintInfo.ok !== true) return { status: 'fail', detail: 'mint verification unavailable (RPC)' };
+  if (!A.mintInfo.exists) return { status: 'fail', detail: 'mint account not found on Solana' };
+  if (A.mintInfo.isMint !== true) return { status: 'fail', detail: A.mintInfo.reason || 'account is not a token mint' };
+  if (A.mintInfo.initialized !== true) return { status: 'fail', detail: 'mint account not initialized' };
+  if (!Number.isInteger(A.mintInfo.decimals) || A.mintInfo.decimals < 0 || A.mintInfo.decimals > 255)
+    return { status: 'fail', detail: 'invalid mint decimals' };
   return { status: 'pass', detail: 'token mint (' + (A.mintInfo.program || 'spl-token') + '), ' + A.mintInfo.decimals + ' decimals' };
 }
 function checkAuth() {
@@ -433,130 +446,137 @@ function checkAuth() {
   return { status: 'warn', detail: 'still set (' + short(a.address) + ') — supply can increase' };
 }
 function checkRoute() {
-  if (A.exitQuoteOk) return { status: 'pass', detail: 'Jupiter route found, ' + (A.exitRouteLabel || '') };
-  return { status: 'fail', detail: 'no Jupiter route token → USDC — exit may be impossible' };
+  if (A.entryQuoteOk && A.exitQuoteOk) return { status: 'pass', detail: 'paired Jupiter quotes, ' + (A.exitRouteLabel || 'route found') };
+  return { status: 'fail', detail: A.quoteError || 'entry/exit quote unavailable — exit may be impossible' };
 }
 function checkLiq() {
   const inp = readInputs();
-  if (A.liq == null) return { status: 'warn', detail: 'no pool data for this mint' };
+  if (!Number.isFinite(A.liq) || A.liq <= 0) return { status: 'fail', detail: 'missing or zero pool reserve' };
   if (A.liq >= inp.liqFloor) return { status: 'pass', detail: fmtUSD(A.liq) + ' reserve' };
   return { status: 'fail', detail: fmtUSD(A.liq) + ' reserve, below floor' };
 }
 function checkRt() {
   const inp = readInputs();
   const rt = A.roundTripPct;
-  if (rt == null) return { status: 'warn', detail: 'no live quote — modeled only' };
-  if (rt <= inp.rtLimit) return { status: 'pass', detail: fmt(rt) + '% round-trip (value-based)' };
-  return { status: 'fail', detail: fmt(rt) + '% round-trip (value-based) exceeds ' + inp.rtLimit + '%' };
+  if (!Number.isFinite(rt)) return { status: 'fail', detail: 'paired live quotes unavailable' };
+  if (rt <= inp.rtLimit) return { status: 'pass', detail: fmt(rt) + '% round-trip (paired quotes)' };
+  return { status: 'fail', detail: fmt(rt) + '% round-trip (paired quotes) exceeds ' + inp.rtLimit + '% — hard reject, not resizable on a model' };
 }
 function checkStress(mLoss, B) {
-  if (mLoss == null) return { status: 'warn', detail: 'no liquidity data to model' };
+  if (!Number.isFinite(mLoss)) return { status: 'fail', detail: 'simulation unavailable (missing liquidity)' };
   if (mLoss <= B) return { status: 'pass', detail: 'modeled loss ' + fmtUSD(mLoss) + ' ≤ budget ' + fmtUSD(B) };
   return { status: 'fail', detail: 'modeled loss ' + fmtUSD(mLoss) + ' exceeds budget ' + fmtUSD(B) };
 }
 function checkAge() {
   const inp = readInputs();
-  if (A.poolAgeDays == null) return { status: 'warn', detail: 'no pool data for this mint' };
+  if (!Number.isFinite(A.poolAgeDays) || A.poolAgeDays < 0) return { status: 'fail', detail: 'missing or invalid pool age' };
   if (A.poolAgeDays >= inp.minAge) return { status: 'pass', detail: fmt(A.poolAgeDays, 1) + ' days old' };
   return { status: 'fail', detail: 'pool only ' + fmt(A.poolAgeDays, 1) + ' days old' };
 }
 
 function renderChecks(checks) {
-  $('checks').innerHTML = checks.map(c =>
-    `<div class="check"><span class="badge ${c.status}">${c.status.toUpperCase()}</span><span>${c.label}</span><span class="det">${c.detail}</span></div>`
-  ).join('');
+  $('checks').innerHTML = checks.map(c => {
+    const st = ['pass', 'warn', 'fail'].includes(c.status) ? c.status : 'fail';
+    return `<div class="check"><span class="badge ${st}">${st.toUpperCase()}</span><span>${esc(c.label)}</span><span class="det">${esc(c.detail)}</span></div>`;
+  }).join('');
 }
 
 async function jupQuote(inputMint, outputMint, amount) {
   const q = new URLSearchParams({ inputMint, outputMint, amount: String(amount), slippageBps: '50' });
   return j('/api/jupiter/quote?' + q.toString());
 }
+function rawPositive(x) {
+  return typeof x === 'string' && /^\d{1,20}$/.test(x) && BigInt(x) > 0n && BigInt(x) <= 18446744073709551615n;
+}
+function validQuote(q, i, o, amt) {
+  return q && q.inputMint === i && q.outputMint === o && q.swapMode === 'ExactIn' &&
+    rawPositive(q.inAmount) && BigInt(q.inAmount) === BigInt(amt) &&
+    rawPositive(q.outAmount) && Array.isArray(q.routePlan) && q.routePlan.length > 0;
+}
+// Jupiter priceImpactPct is a fraction: 0.01 means 1%. Report only, never policy.
+function reportedImpact(q) {
+  const x = q && q.priceImpactPct;
+  if (x == null || x === '') return null;
+  const n = Number(x);
+  return Number.isFinite(n) && n >= 0 && n <= 1 ? n : null;
+}
 
 $('go').onclick = async () => {
   const inp = readInputs();
-  if (!/^[1-9A-HJ-NP-Za-km-z]{32,44}$/.test(inp.mint)) { setStatus('That is not a Solana mint address — paste the token mint (base58, 32–44 chars).', true); return; }
-  if (!(inp.acct > 0 && inp.proposed > 0 && inp.riskPct > 0)) { setStatus('Enter portfolio, proposed trade and risk tolerance first.', true); return; }
-  setStatus('Fetching live data: Solana RPC mint check + pools + Jupiter quotes…');
-  $('logTrade').disabled = true;
-  $('decision').style.display = 'none';
+  if (!validInputs(inp)) {
+    setStatus('Invalid inputs — use a non-USDC mint, a valid USD amount within the portfolio, and sane policy limits.', true);
+    return;
+  }
+  invalidate('Fetching live data: Solana RPC mint check + pools + Jupiter quotes…');
+  const gen = generation;
+  const started = Date.now();
   try {
     const [mintInfo, pools] = await Promise.all([
-      j('/api/mint/' + inp.mint),
+      j('/api/mint/' + inp.mint).catch(() => ({ ok: false })),
       j('/api/pools?mint=' + inp.mint).catch(e => ({ ok: false, error: String(e.message || e) })),
     ]);
+    if (gen !== generation) return; // inputs changed or a newer analysis started
     const top = pools && pools.ok ? pools.top : null;
-    const liq = top && top.liquidityUsd != null ? top.liquidityUsd : null;
-    // Pool price is only the token's price when the mint is the pool's base token.
-    const price = top && top.tokenIsBase !== false && top.priceUsd != null ? top.priceUsd : null;
-    const poolAgeDays = top && top.createdAt ? (Date.now() - new Date(top.createdAt).getTime()) / 86400000 : null;
-    const decimals = mintInfo && mintInfo.decimals != null ? mintInfo.decimals : null;
-
-    A = {
-      mint: inp.mint, mintInfo, liq, price, poolAgeDays, decimals,
+    const baseSide = top && top.tokenIsBase !== false;
+    const age = top && top.createdAt ? (Date.now() - Date.parse(top.createdAt)) / 86400000 : null;
+    const next = {
+      mint: inp.mint, inputKey: inputKey(inp), analyzedAt: started, mintInfo,
+      liq: top && Number.isFinite(top.liquidityUsd) ? top.liquidityUsd : null,
+      price: baseSide && top.priceUsd != null ? top.priceUsd : null,
+      poolAgeDays: Number.isFinite(age) && age >= 0 ? age : null,
+      decimals: mintInfo && mintInfo.decimals != null ? mintInfo.decimals : null,
       pool: top, poolSource: pools && pools.source, poolCount: pools && pools.poolCount,
-      chg24: top ? top.chg24h : null, mcap: top ? top.marketCapUsd : null,
-      vol24: top ? top.volume24hUsd : null, fdv: top ? top.fdvUsd : null,
-      entryImpactJup: null, exitImpactJup: null, exitQuoteOk: false, exitRouteLabel: '', roundTripPct: null,
+      chg24: baseSide ? top.chg24h : null, mcap: baseSide ? top.marketCapUsd : null,
+      vol24: top ? top.volume24hUsd : null, fdv: baseSide ? top.fdvUsd : null,
+      entryQuoteOk: false, exitQuoteOk: false, entryImpactJup: null, exitImpactJup: null,
+      exitImpactValuePct: null, exitRouteLabel: '', roundTripPct: null,
+      roundTripModeled: false, quoteError: null, quoteTs: null, quoteAmounts: null,
     };
 
-    // Jupiter entry quote: USDC -> token for the proposed size.
-    let acquiredBase = null;
-    try {
-      const entry = await jupQuote(USDC_MINT, inp.mint, Math.round(inp.proposed * 1e6));
-      if (entry && entry.outAmount) {
-        acquiredBase = BigInt(entry.outAmount);
-        A.entryImpactJup = entry.priceImpactPct != null ? Number(entry.priceImpactPct) / 100 : null;
-        if (decimals != null) {
-          A.impliedPrice = inp.proposed / (Number(entry.outAmount) / Math.pow(10, decimals));
-          if (A.price == null) A.price = A.impliedPrice;
+    // Paired live quotes only: buy with the proposed USDC, then sell the exact
+    // acquired amount back. No modeled amount ever stands in for a quote.
+    if (mintInfo && mintInfo.ok && mintInfo.isMint && mintInfo.initialized) {
+      try {
+        const amount = String(Math.round(inp.proposed * 1e6));
+        const entry = await jupQuote(USDC_MINT, inp.mint, amount);
+        if (!validQuote(entry, USDC_MINT, inp.mint, amount)) throw new Error('invalid entry quote');
+        next.entryQuoteOk = true;
+        next.entryImpactJup = reportedImpact(entry);
+        if (next.decimals != null) {
+          next.impliedPrice = inp.proposed / (Number(entry.outAmount) / Math.pow(10, next.decimals));
+          if (next.price == null) next.price = next.impliedPrice;
         }
+        const exit = await jupQuote(inp.mint, USDC_MINT, entry.outAmount);
+        if (!validQuote(exit, inp.mint, USDC_MINT, entry.outAmount)) throw new Error('invalid exit quote');
+        next.exitQuoteOk = true;
+        next.exitImpactJup = reportedImpact(exit);
+        next.exitRouteLabel = exit.routePlan.map(r => r.swapInfo && r.swapInfo.label)
+          .filter(x => typeof x === 'string').join(' → ') || 'route found';
+        next.exitOutUsd = Number(exit.outAmount) / 1e6;
+        // Value-based round-trip from exact quote amounts (USDC ≈ USD).
+        next.roundTripPct = (Number(entry.inAmount) - Number(exit.outAmount)) / Number(entry.inAmount) * 100;
+        const acquiredValueUsd = (next.decimals != null && next.price != null)
+          ? (Number(entry.outAmount) / Math.pow(10, next.decimals)) * next.price : null;
+        next.exitImpactValuePct = acquiredValueUsd != null && acquiredValueUsd > 0
+          ? (acquiredValueUsd - next.exitOutUsd) / acquiredValueUsd * 100 : null;
+        next.quoteTs = new Date().toISOString();
+        next.quoteAmounts = { entryIn: entry.inAmount, entryOut: entry.outAmount, exitIn: exit.inAmount, exitOut: exit.outAmount };
+      } catch (e) {
+        next.quoteError = 'Paired quotes unavailable: ' + String(e.message || e);
       }
-    } catch (e) { /* no entry route: exit quote below will use a modeled amount */ }
-
-    // Jupiter exit quote: token -> USDC for the acquired amount (or a modeled amount).
-    try {
-      let amt = acquiredBase;
-      if (amt == null && A.price != null && decimals != null) {
-        amt = BigInt(Math.round((inp.proposed / A.price) * Math.pow(10, decimals)));
-      }
-      if (amt != null && amt > 0n) {
-        const exit = await jupQuote(inp.mint, USDC_MINT, amt.toString());
-        if (exit && exit.outAmount) {
-          A.exitQuoteOk = true;
-          A.exitImpactJup = exit.priceImpactPct != null ? Number(exit.priceImpactPct) / 100 : null;
-          A.exitOutUsd = Number(exit.outAmount) / 1e6;
-          A.exitRouteLabel = (exit.routePlan || []).map(r => (r.swapInfo && r.swapInfo.label) || '').filter(Boolean).join(' → ') || 'route found';
-        }
-      }
-    } catch (e) { /* no exit route */ }
-
-    // Round-trip cost, VALUE-based (the honest number): buy $X, sell it all
-    // back, what comes back? Jupiter's reported priceImpactPct understates
-    // this badly on thin pools — GOT measured 0.83% reported vs 65.9% of
-    // value actually lost — so the policy check uses values, never the
-    // reported impact alone. Falls back to modeled impact only with no route.
-    const acquiredValueUsd = (acquiredBase != null && decimals != null && A.price != null)
-      ? (Number(acquiredBase) / Math.pow(10, decimals)) * A.price : null;
-    if (A.exitOutUsd != null) {
-      A.roundTripPct = Math.max(0, (inp.proposed - A.exitOutUsd) / inp.proposed * 100);
-      A.exitImpactValuePct = acquiredValueUsd != null && acquiredValueUsd > 0
-        ? Math.max(0, (acquiredValueUsd - A.exitOutUsd) / acquiredValueUsd * 100) : null;
-      A.roundTripModeled = false;
     } else {
-      const modeledExit = impact(inp.proposed, liq);
-      const entryPct = A.entryImpactJup != null ? A.entryImpactJup * 100 : null;
-      const exitPct = modeledExit != null ? modeledExit * 100 : null;
-      A.roundTripPct = (entryPct != null || exitPct != null) ? (entryPct || 0) + (exitPct || 0) : null;
-      A.roundTripModeled = true;
+      next.quoteError = 'Mint not verified — quotes skipped';
     }
-
+    if (gen !== generation || inputKey(readInputs()) !== inputKey(inp)) return;
+    A = next;
     renderMarket();
     computeDecision();
     startLive();
-    setStatus('Live analysis complete. ' + (pools && pools.ok ? 'Pool data: ' + pools.source + ' (' + (pools.poolCount || 0) + ' pools). ' : 'Pool data unavailable. ') +
-      (A.exitQuoteOk ? 'Jupiter exit route found.' : 'No Jupiter exit route — see policy checks.'));
+    if (A) setStatus('Live analysis complete. ' +
+      (pools && pools.ok ? 'Pool data: ' + pools.source + ' (' + (pools.poolCount || 0) + ' pools). ' : 'Pool data unavailable. ') +
+      (A.exitQuoteOk ? 'Paired Jupiter quotes found.' : 'No paired Jupiter quotes — see policy checks.'));
   } catch (e) {
-    setStatus('Error: ' + (e.message || e), true);
+    if (gen === generation) invalidate('Analysis unavailable; retry.');
   }
 };
 
@@ -570,9 +590,9 @@ function renderMarket() {
   $('m-fdv').textContent = (A.fdv != null ? fmtUSD(A.fdv) : '–') + ' / ' + (A.mcap != null ? fmtUSD(A.mcap) : '–');
   $('m-vol').textContent = A.vol24 != null ? fmtUSD(A.vol24) : '–';
   $('m-age').textContent = A.poolAgeDays != null ? fmt(A.poolAgeDays, 1) + ' days' : '–';
-  $('m-supply').textContent = A.mintInfo && A.mintInfo.supply ? fmt(Number(A.mintInfo.supply.uiAmount), 0) + ' (' + A.mintInfo.supply.decimals + ' dp)' : '–';
+  $('m-supply').textContent = A.mintInfo && A.mintInfo.supply ? '≈' + fmt(Number(A.mintInfo.supply.uiAmount), 0) + ' (' + A.mintInfo.supply.decimals + ' dp)' : '–';
   const v = A.mintInfo || {};
-  $('v-exists').textContent = v.exists ? (v.isMint ? 'token mint ✓' : 'account exists, not a mint') : 'not found';
+  $('v-exists').textContent = v.ok !== true ? 'RPC unavailable' : v.exists ? (v.isMint ? 'token mint ✓' : 'account exists, not a mint') : 'not found';
   $('v-mintauth').textContent = !v.isMint ? '–' : (v.mintAuthority.revoked ? 'revoked ✓' : 'SET — ' + short(v.mintAuthority.address));
   $('v-mintauth').style.color = !v.isMint ? '' : (v.mintAuthority.revoked ? 'var(--ok)' : 'var(--warn)');
   $('v-freezeauth').textContent = !v.isMint ? '–' : (v.freezeAuthority.revoked ? 'revoked ✓' : 'SET — ' + short(v.freezeAuthority.address));
@@ -582,50 +602,67 @@ function renderMarket() {
   $('m-score').textContent = s.score;
   $('m-score-note').textContent = '— ' + s.reasons.join(' · ');
   $('m-src').textContent = 'Pool data source: ' + (A.poolSource || '—') + (A.poolSource === 'geckoterminal-public' ? ' (CoinGecko DEX service, public — pro onchain endpoints unlock with the Analyst key)' : '') + (A.poolCount != null ? ' · ' + A.poolCount + ' pools' : '');
-  $('p-entry').textContent = A.entryImpactJup != null ? fmt(A.entryImpactJup * 100) + '% (reported)' : 'no route';
-  $('p-exit').textContent = A.exitImpactValuePct != null ? fmt(A.exitImpactValuePct) + '% (value)' : (A.exitImpactJup != null ? fmt(A.exitImpactJup * 100) + '% (reported)' : (A.roundTripModeled ? 'modeled' : 'no route'));
-  $('p-rt').textContent = A.roundTripPct != null ? fmt(A.roundTripPct) + '%' + (A.roundTripModeled ? ' (exit modeled)' : ' (live, value-based)') : '–';
+  $('p-entry').textContent = A.entryImpactJup != null ? fmt(A.entryImpactJup * 100) + '% (reported quote)' : 'no route';
+  $('p-exit').textContent = A.exitImpactValuePct != null ? fmt(A.exitImpactValuePct) + '% (value)' : (A.exitImpactJup != null ? fmt(A.exitImpactJup * 100) + '% (reported quote)' : 'no route');
+  $('p-rt').textContent = A.roundTripPct != null ? fmt(A.roundTripPct, 4) + '% (paired quotes)' : 'unavailable';
 }
 
+let ticking = false;
 async function tickLive() {
+  if (ticking) return;
+  ticking = true;
+  const snap = A, gen = generation;
   try {
-    const live = await j('/api/live' + (A ? '?mint=' + A.mint : ''));
+    const live = await j('/api/live' + (snap ? '?mint=' + snap.mint : ''));
     if (live.solUsd != null) {
       $('solPrice').textContent = '$' + fmt(live.solUsd);
-      $('solChg').textContent = live.solChg != null ? pct(live.solChg) + ' 24h' : '';
+      $('solChg').textContent = live.solChg != null ? pct(live.solChg) + ' 24h · ' + (live.solSource || '') : '';
       $('solChg').className = live.solChg >= 0 ? 'chg-up' : 'chg-dn';
+    } else {
+      $('solPrice').textContent = 'unavailable';
+      $('solChg').textContent = '';
     }
-    if (A && live.priceUsd != null) {
-      A.price = live.priceUsd;
-      $('m-price').textContent = fmtPrice(A.price);
-      $('liveTag').textContent = '● live · updated ' + new Date(live.ts).toLocaleTimeString('en-SG', { hour12: false });
+    if (snap && gen === generation && A === snap) {
+      $('liveTag').textContent = live.priceUsd == null
+        ? 'ticker unavailable; analysis snapshot unchanged'
+        : '● ticker ' + fmtPrice(live.priceUsd) + ' · ' + (live.poolSource || '') + ' · polled ' +
+          new Date(live.ts).toLocaleTimeString('en-SG', { hour12: false });
     }
-  } catch (e) { /* live strip may lag; next tick retries */ }
+  } catch (e) {
+    $('solPrice').textContent = 'unavailable';
+    if (gen === generation) $('liveTag').textContent = 'ticker unavailable';
+  } finally { ticking = false; }
 }
 
 function startLive() {
-  if (liveTimer) clearInterval(liveTimer);
+  if (liveTimer !== null) return;
   tickLive();
-  liveTimer = setInterval(tickLive, 20000); // polling fallback; Analyst WebSocket plugs in here when the key arrives
+  liveTimer = setInterval(tickLive, 20000); // 20s polling; no WebSocket implemented
 }
 
 $('sl-liq').oninput = computeDecision;
 $('sl-dec').oninput = computeDecision;
-for (const id of ['acct', 'proposed', 'riskPct', 'liqFloor', 'rtLimit', 'minAge']) {
-  $(id).addEventListener('change', () => { if (A) computeDecision(); });
+for (const id of ['mint', 'acct', 'proposed', 'riskPct', 'liqFloor', 'rtLimit', 'minAge']) {
+  $(id).addEventListener('input', () => invalidate('Inputs changed — Analyze again.'));
 }
+setInterval(() => {
+  if (A && Date.now() - A.analyzedAt > 60000) invalidate('Quote snapshot expired — Analyze again.');
+}, 1000);
 
 document.querySelectorAll('.try a').forEach(a => {
   a.onclick = () => { $('mint').value = a.dataset.mint; $('go').click(); };
 });
 
 $('logTrade').onclick = async () => {
-  if (!A || !A.decision) return;
+  if (!A || !A.decision || A.inputKey !== inputKey(readInputs()) || Date.now() - A.analyzedAt > 60000) {
+    invalidate('Analyze again before logging.');
+    return;
+  }
   try {
     const t = await fetch('/api/paper-trades', {
       method: 'POST', headers: { 'content-type': 'application/json' },
       body: JSON.stringify({
-        mint: A.mint, symbol: A.pool && A.pool.name ? A.pool.name.split(' /')[0] : null,
+        mint: A.mint, symbol: A.pool && A.pool.tokenIsBase !== false && A.pool.name ? A.pool.name.split(' /')[0] : null,
         decision: A.decision, proposedUsd: readInputs().proposed, maxSafeUsd: A.qStar,
         budgetUsd: A.budget, modeledLossUsd: A.modeledLoss,
         checks: (A.checks || []).map(c => ({ id: c.id, status: c.status, detail: c.detail })),
@@ -644,8 +681,8 @@ async function loadTrades() {
     if (!list.length) { $('tradeLog').innerHTML = '<p style="color:var(--mut);font-size:13px;margin:0">No paper trades logged yet.</p>'; return; }
     $('tradeLog').innerHTML = '<table class="log"><tr><th>Time</th><th>Token</th><th>Decision</th><th>Proposed → Q*</th><th>Modeled loss</th></tr>' +
       list.slice(0, 10).map(t =>
-        `<tr><td class="mono">${new Date(t.ts).toLocaleString('en-SG', { hour12: false })}</td><td class="mono">${t.symbol || short(t.mint)}</td>` +
-        `<td><b style="color:${t.decision === 'ACCEPT' ? 'var(--ok)' : t.decision === 'RESIZE' ? 'var(--warn)' : 'var(--bad)'}">${t.decision}</b></td>` +
+        `<tr><td class="mono">${esc(new Date(t.ts).toLocaleString('en-SG', { hour12: false }))}</td><td class="mono">${esc(t.symbol || short(t.mint))}</td>` +
+        `<td><b style="color:${t.decision === 'ACCEPT' ? 'var(--ok)' : t.decision === 'RESIZE' ? 'var(--warn)' : 'var(--bad)'}">${esc(t.decision)}</b></td>` +
         `<td class="mono">${fmtUSD(t.proposedUsd)} → ${fmtUSD(t.maxSafeUsd)}</td><td class="mono">${fmtUSD(t.modeledLossUsd)}</td></tr>`
       ).join('') + '</table>';
   } catch (e) { /* ignore */ }
@@ -661,9 +698,9 @@ $('walletGo').onclick = async () => {
     $('walletOut').innerHTML = d.accounts.slice(0, 25).map(a => {
       const isCurrent = A && a.mint === A.mint;
       const usd = isCurrent && A.price != null ? ' ≈ ' + fmtUSD(a.uiAmount * A.price) : '';
-      return `<div class="row"><span class="mono">${a.mint}</span><span class="mono ${isCurrent ? 'hl' : ''}">${fmt(a.uiAmount, 2)}${usd}${isCurrent ? ' ← analyzed token' : ''}</span></div>`;
+      return `<div class="row"><span class="mono">${esc(a.mint)}</span><span class="mono ${isCurrent ? 'hl' : ''}">${fmt(a.uiAmount, 2)}${usd}${isCurrent ? ' ← analyzed token' : ''}</span></div>`;
     }).join('') + (d.count > 25 ? `<p class="note">Showing 25 of ${d.count} token accounts.</p>` : '');
-  } catch (e) { $('walletOut').innerHTML = '<p style="color:var(--bad)">Wallet lookup failed: ' + e.message + '</p>'; }
+  } catch (e) { $('walletOut').textContent = 'Wallet lookup failed: ' + e.message; }
 };
 
 // boot
@@ -675,8 +712,7 @@ $('walletGo').onclick = async () => {
   } catch (e) { $('apiMode').textContent = 'API: unreachable'; }
   drawCurve();
   loadTrades();
-  tickLive();
-  setInterval(tickLive, 20000);
+  startLive();
 })();
 </script>
 </body>

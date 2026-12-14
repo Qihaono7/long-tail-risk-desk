@@ -48,27 +48,9 @@ const MIME = {
 const DATA_DIR = path.join(__dirname, 'data');
 const TRADES_FILE = path.join(DATA_DIR, 'paper-trades.json');
 
-// ---- base58 (Node has no built-in base58) ----
-const B58 = '123456789ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz';
-function toBase58(buf) {
-  let zeros = 0;
-  while (zeros < buf.length && buf[zeros] === 0) zeros++;
-  const digits = [0];
-  for (let i = zeros; i < buf.length; i++) {
-    let carry = buf[i];
-    for (let j = 0; j < digits.length; j++) {
-      carry += digits[j] << 8;
-      digits[j] = carry % 58;
-      carry = (carry / 58) | 0;
-    }
-    while (carry > 0) { digits.push(carry % 58); carry = (carry / 58) | 0; }
-  }
-  return '1'.repeat(zeros) + digits.reverse().map(d => B58[d]).join('');
-}
-
 // ---- helpers ----
 async function fetchJson(url, opts = {}, timeoutMs = 15000) {
-  const r = await fetch(url, { ...opts, signal: AbortSignal.timeout(timeoutMs) });
+  const r = await fetch(url, { ...opts, redirect: 'error', signal: AbortSignal.timeout(timeoutMs) });
   const text = await r.text();
   let j = null;
   try { j = JSON.parse(text); } catch { /* leave null */ }
@@ -76,7 +58,7 @@ async function fetchJson(url, opts = {}, timeoutMs = 15000) {
 }
 
 function sendJson(res, status, obj) {
-  res.writeHead(status, { 'content-type': 'application/json; charset=utf-8' });
+  res.writeHead(status, { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store', 'x-content-type-options': 'nosniff' });
   res.end(JSON.stringify(obj));
 }
 
@@ -89,29 +71,19 @@ async function rpcCall(method, params, timeoutMs = 20000) {
       const r = await fetchJson(u, {
         method: 'POST', headers: { 'content-type': 'application/json' }, body,
       }, timeoutMs);
-      if (r.ok && r.json && !r.json.error) return r.json.result;
-      lastErr = new Error((r.json && r.json.error && r.json.error.message) || ('RPC HTTP ' + r.status));
+      if (r.ok && r.json && !r.json.error && Object.hasOwn(r.json, 'result') && r.json.result !== null) return r.json.result;
+      lastErr = new Error('Solana RPC unavailable');
     } catch (e) { lastErr = e; }
   }
-  throw lastErr || new Error('Solana RPC failed');
+  throw lastErr || new Error('Solana RPC unavailable');
 }
 
-function parseMintAccount(dataB64) {
-  const b = Buffer.from(dataB64, 'base64');
-  // Classic SPL mints are exactly 82 bytes; Token-2022 mints share the same
-  // 82-byte base layout with extensions appended — parse the first 82 bytes.
-  if (b.length < 82) return { isMint: false, reason: 'account data is ' + b.length + ' bytes, shorter than an 82-byte mint' };
-  const mintOpt = b.readUInt32LE(0);
-  const freezeOpt = b.readUInt32LE(46);
-  return {
-    isMint: true,
-    mintAuthority: mintOpt === 1 ? { revoked: false, address: toBase58(b.subarray(4, 36)) } : { revoked: true, address: null },
-    freezeAuthority: freezeOpt === 1 ? { revoked: false, address: toBase58(b.subarray(50, 82)) } : { revoked: true, address: null },
-    supplyRaw: b.readBigUInt64LE(36).toString(),
-    decimals: b[44],
-    initialized: b[45] === 1,
-  };
+function num(x) {
+  if (x === null || x === undefined || (typeof x !== 'number' && typeof x !== 'string') || String(x).trim() === '') return null;
+  const n = Number(x);
+  return Number.isFinite(n) ? n : null;
 }
+const nonNeg = x => { const n = num(x); return n !== null && n >= 0 ? n : null; };
 
 // Normalize a GeckoTerminal / CoinGecko-onchain pool record to one shape.
 function normPool(p) {
@@ -121,13 +93,12 @@ function normPool(p) {
     address: a.address || null,
     name: a.name || null,
     dex: (rel.dex && rel.dex.data && rel.dex.data.id) || null,
-    priceUsd: a.base_token_price_usd != null ? Number(a.base_token_price_usd) : null,
-    fdvUsd: a.fdv_usd != null ? Number(a.fdv_usd) : null,
-    marketCapUsd: a.market_cap_usd != null ? Number(a.market_cap_usd) : null,
-    liquidityUsd: a.reserve_in_usd != null ? Number(a.reserve_in_usd) : null,
-    volume24hUsd: a.volume_usd && a.volume_usd.h24 != null ? Number(a.volume_usd.h24) : null,
-    chg24h: a.price_change_percentage && a.price_change_percentage.h24 != null
-      ? Number(a.price_change_percentage.h24) : null,
+    priceUsd: nonNeg(a.base_token_price_usd),
+    fdvUsd: nonNeg(a.fdv_usd),
+    marketCapUsd: nonNeg(a.market_cap_usd),
+    liquidityUsd: nonNeg(a.reserve_in_usd),
+    volume24hUsd: nonNeg(a.volume_usd && a.volume_usd.h24),
+    chg24h: num(a.price_change_percentage && a.price_change_percentage.h24),
     createdAt: a.pool_created_at || null,
     baseToken: (rel.base_token && rel.base_token.data && rel.base_token.data.id) || null,
     quoteToken: (rel.quote_token && rel.quote_token.data && rel.quote_token.data.id) || null,
@@ -147,23 +118,41 @@ function pickTop(pools, mint) {
 }
 
 async function getPools(mint) {
-  let list, source;
-  if (KEY) {
-    const r = await fetchJson(`${BASE}/onchain/networks/solana/tokens/${mint}/pools`, {
-      headers: { accept: 'application/json', 'x-cg-pro-api-key': KEY },
-    });
-    if (!r.ok) throw new Error('CoinGecko onchain pools HTTP ' + r.status);
-    list = (r.json && r.json.data || []).map(normPool).filter(p => p.liquidityUsd != null);
-    source = 'coingecko-pro';
-  } else {
-    // No key: GeckoTerminal public API (CoinGecko's DEX data service, no key).
-    const r = await fetchJson(`${GT}/networks/solana/tokens/${mint}/pools`);
-    if (!r.ok) throw new Error('GeckoTerminal pools HTTP ' + r.status);
-    list = (r.json && r.json.data || []).map(normPool).filter(p => p.liquidityUsd != null);
-    source = 'geckoterminal-public';
+  const suffix = `/networks/solana/tokens/${mint}/pools`;
+  const candidates = KEY
+    ? [[`${BASE}/onchain${suffix}`, { 'x-cg-pro-api-key': KEY }, 'coingecko-pro'],
+       [`${GT}${suffix}`, {}, 'geckoterminal-public']]
+    : [[`${GT}${suffix}`, {}, 'geckoterminal-public']];
+  for (const [url, headers, source] of candidates) {
+    try {
+      const r = await fetchJson(url, { headers: { accept: 'application/json', ...headers } }, 6000);
+      if (!r.ok || !Array.isArray(r.json && r.json.data)) continue; // Pro 401/403/429/bad shape -> public fallback
+      const list = r.json.data.map(normPool).filter(p =>
+        Number.isFinite(p.liquidityUsd) && p.liquidityUsd > 0 &&
+        [p.baseToken, p.quoteToken].some(t => t && t.split('_').pop() === mint));
+      const { top, baseSide, poolCount } = pickTop(list, mint);
+      return { source, pools: list, top, baseSide, poolCount };
+    } catch { /* try public fallback */ }
   }
-  const { top, baseSide, poolCount } = pickTop(list, mint);
-  return { source, pools: list, top, baseSide, poolCount };
+  throw new Error('Pool data unavailable; retry later');
+}
+
+async function getSolPrice() {
+  const suffix = '/simple/price?ids=solana&vs_currencies=usd&include_24hr_change=true';
+  const candidates = KEY
+    ? [[BASE, { 'x-cg-pro-api-key': KEY }, 'coingecko-pro'],
+       ['https://api.coingecko.com/api/v3', {}, 'coingecko-public']]
+    : [[BASE, {}, 'coingecko-public']];
+  for (const [base, headers, source] of candidates) {
+    try {
+      const r = await fetchJson(base + suffix, { headers: { accept: 'application/json', ...headers } }, 6000);
+      const sol = r.json && r.json.solana;
+      if (r.ok && num(sol && sol.usd) > 0) {
+        return { solUsd: num(sol.usd), solChg: num(sol.usd_24h_change), solSource: source };
+      }
+    } catch { /* try public fallback */ }
+  }
+  return { solUsd: null, solChg: null, solSource: null };
 }
 
 function readTrades() {
@@ -186,29 +175,31 @@ const server = http.createServer(async (req, res) => {
         base: KEY ? 'pro' : 'public',
         poolSource: KEY ? 'coingecko-pro' : 'geckoterminal-public',
         jupiter: 'lite-api (quotes only, no key)',
-        solanaRpc: RPC_PRIMARY,
+        solanaRpc: 'configured primary + public fallback',
       });
       return;
     }
 
-    // Proxy: /api/coingecko/<path>?<query> -> CoinGecko.
-    if (url.pathname.startsWith('/api/coingecko/')) {
-      const cgPath = url.pathname.replace('/api/coingecko/', '');
-      const target = `${BASE}/${cgPath}${url.search}`;
-      const headers = { accept: 'application/json' };
-      if (KEY) headers['x-cg-pro-api-key'] = KEY;
-      const r = await fetch(target, { headers, signal: AbortSignal.timeout(15000) });
-      const body = await r.text();
-      res.writeHead(r.status, { 'content-type': 'application/json; charset=utf-8' });
-      res.end(body);
-      return;
-    }
+    // No generic CoinGecko proxy: only the fixed endpoints below are exposed,
+    // so the server-side key cannot be spent through arbitrary paths.
 
-    // Jupiter quotes only (no execution): /api/jupiter/quote?inputMint&outputMint&amount&slippageBps
+    // Jupiter quotes only (no execution): /api/jupiter/quote?inputMint&outputMint&amount
     if (url.pathname === '/api/jupiter/quote') {
-      const target = `${JUPITER}/quote${url.search}`;
-      const r = await fetchJson(target, {}, 15000);
-      sendJson(res, r.status, r.json || { error: r.text });
+      const p = url.searchParams, i = p.get('inputMint'), o = p.get('outputMint'), a = p.get('amount');
+      const addr = x => typeof x === 'string' && /^[1-9A-HJ-NP-Za-km-z]{32,44}$/.test(x);
+      if (!addr(i) || !addr(o) || i === o || !(i === USDC_MINT || o === USDC_MINT) ||
+          !a || !/^\d{1,20}$/.test(a) || BigInt(a) <= 0n || BigInt(a) > 18446744073709551615n) {
+        sendJson(res, 400, { ok: false, error: 'invalid quote parameters' });
+        return;
+      }
+      const q = new URLSearchParams({ inputMint: i, outputMint: o, amount: a, slippageBps: '50', swapMode: 'ExactIn' });
+      const r = await fetchJson(`${JUPITER}/quote?${q}`, {}, 15000);
+      if (!r.ok || !r.json || typeof r.json !== 'object') {
+        sendJson(res, r.status >= 400 && r.status < 600 ? r.status : 502,
+          { ok: false, error: r.status === 429 ? 'Jupiter rate limited; retry later' : 'Jupiter quote unavailable' });
+        return;
+      }
+      sendJson(res, 200, r.json);
       return;
     }
 
@@ -219,21 +210,31 @@ const server = http.createServer(async (req, res) => {
         sendJson(res, 400, { ok: false, error: 'not a base58 Solana address' });
         return;
       }
-      const acc = await rpcCall('getAccountInfo', [mint, { encoding: 'base64' }]);
-      if (!acc || !acc.value) { sendJson(res, 200, { ok: true, exists: false }); return; }
-      if (!TOKEN_PROGRAMS.includes(acc.value.owner)) {
-        sendJson(res, 200, { ok: true, exists: true, isMint: false, reason: 'account is owned by ' + acc.value.owner + ', not a token program' });
+      const acc = await rpcCall('getAccountInfo', [mint, { encoding: 'jsonParsed', commitment: 'confirmed' }], 6000);
+      if (!acc || !Object.hasOwn(acc, 'value')) throw new Error('Invalid RPC response');
+      if (!acc.value) { sendJson(res, 200, { ok: true, exists: false }); return; }
+      const v = acc.value, parsed = v.data && v.data.parsed, info = parsed && parsed.info;
+      if (!TOKEN_PROGRAMS.includes(v.owner) || v.executable || !parsed || parsed.type !== 'mint' || !info) {
+        sendJson(res, 200, { ok: true, exists: true, isMint: false, reason: 'Not a verified parsed mint' });
         return;
       }
-      const program = acc.value.owner === TOKEN_2022_PROGRAM ? 'token-2022' : 'spl-token';
-      // Token-2022 mints share the same 82-byte base layout, plus extensions.
-      const parsed = parseMintAccount(acc.value.data[0]);
-      let supply = null;
-      try {
-        const s = await rpcCall('getTokenSupply', [mint]);
-        if (s && s.value) supply = { amount: s.value.amount, decimals: s.value.decimals, uiAmount: s.value.uiAmount };
-      } catch { /* non-fatal */ }
-      sendJson(res, 200, { ok: true, exists: true, mint, program, lamports: acc.value.lamports, ...parsed, supply });
+      const valid = Number.isInteger(info.decimals) && info.decimals >= 0 && info.decimals <= 255 &&
+        typeof info.isInitialized === 'boolean' &&
+        typeof info.supply === 'string' && /^\d+$/.test(info.supply) &&
+        ['mintAuthority', 'freezeAuthority'].every(k =>
+          Object.hasOwn(info, k) && (info[k] === null || typeof info[k] === 'string'));
+      if (!valid) {
+        sendJson(res, 200, { ok: true, exists: true, isMint: false, reason: 'Invalid or incomplete parsed mint fields' });
+        return;
+      }
+      const program = v.owner === TOKEN_2022_PROGRAM ? 'token-2022' : 'spl-token';
+      const auth = k => ({ revoked: info[k] === null, address: info[k] });
+      sendJson(res, 200, {
+        ok: true, exists: true, isMint: true, mint, program, lamports: v.lamports,
+        initialized: info.isInitialized, decimals: info.decimals, supplyRaw: info.supply,
+        mintAuthority: auth('mintAuthority'), freezeAuthority: auth('freezeAuthority'),
+        supply: { amount: info.supply, decimals: info.decimals, uiAmount: Number(info.supply) / 10 ** info.decimals },
+      });
       return;
     }
 
@@ -250,7 +251,7 @@ const server = http.createServer(async (req, res) => {
     }
 
     // Live strip: token price + SOL price, polled by the client every 20s.
-    // (Analyst WebSocket plugs in here when the key arrives — same shape.)
+    // 20s polling; no WebSocket implemented.
     if (url.pathname === '/api/live') {
       const mint = url.searchParams.get('mint') || '';
       let priceUsd = null, chg24h = null, poolSource = null;
@@ -261,12 +262,8 @@ const server = http.createServer(async (req, res) => {
           if (top && top.tokenIsBase !== false) { priceUsd = top.priceUsd; chg24h = top.chg24h; }
         } catch { /* live price may lag; SOL price still returns */ }
       }
-      let solUsd = null, solChg = null;
-      try {
-        const r = await fetchJson(`${BASE}/simple/price?ids=solana&vs_currencies=usd&include_24hr_change=true`);
-        if (r.ok && r.json && r.json.solana) { solUsd = r.json.solana.usd; solChg = r.json.solana.usd_24h_change; }
-      } catch { /* ignore */ }
-      sendJson(res, 200, { ok: true, priceUsd, chg24h, solUsd, solChg, poolSource, ts: new Date().toISOString() });
+      const sol = await getSolPrice();
+      sendJson(res, 200, { ok: true, priceUsd, chg24h, poolSource, ...sol, ts: new Date().toISOString() });
       return;
     }
 
@@ -309,27 +306,50 @@ const server = http.createServer(async (req, res) => {
         return;
       }
       if (req.method === 'POST') {
-        let body = '';
-        for await (const chunk of req) body += chunk;
+        const origin = req.headers.origin;
+        if (origin && origin !== 'http://127.0.0.1:' + PORT && origin !== 'http://localhost:' + PORT) {
+          sendJson(res, 403, { ok: false, error: 'invalid origin' }); return;
+        }
+        if (!/^application\/json(?:;|$)/i.test(req.headers['content-type'] || '')) {
+          sendJson(res, 415, { ok: false, error: 'JSON required' }); return;
+        }
+        const chunks = []; let bytes = 0;
+        for await (const c of req) {
+          bytes += c.length;
+          if (bytes > 32768) { sendJson(res, 413, { ok: false, error: 'body too large' }); return; }
+          chunks.push(c);
+        }
         let t = null;
-        try { t = JSON.parse(body); } catch { sendJson(res, 400, { ok: false, error: 'invalid JSON' }); return; }
-        if (!t || !t.mint || !t.decision) { sendJson(res, 400, { ok: false, error: 'mint and decision required' }); return; }
+        try { t = JSON.parse(Buffer.concat(chunks).toString('utf8')); }
+        catch { sendJson(res, 400, { ok: false, error: 'invalid JSON' }); return; }
+        const str = (x, n) => typeof x === 'string' && x.length <= n;
+        const money = x => Number.isFinite(x) && x >= 0 && x <= 1e9;
+        const optMoney = x => x === null || money(x);
+        if (!t || typeof t !== 'object' || Array.isArray(t) ||
+            !str(t.mint, 44) || !/^[1-9A-HJ-NP-Za-km-z]{32,44}$/.test(t.mint) ||
+            !['ACCEPT', 'RESIZE', 'REJECT'].includes(t.decision) ||
+            !money(t.proposedUsd) || t.proposedUsd <= 0 || !money(t.budgetUsd) ||
+            !optMoney(t.maxSafeUsd) || !optMoney(t.modeledLossUsd) ||
+            (t.maxSafeUsd !== null && t.maxSafeUsd > t.proposedUsd) ||
+            !(t.symbol === null || str(t.symbol, 128)) || !str(t.note, 512) ||
+            !Array.isArray(t.checks) || t.checks.length > 10 ||
+            !t.checks.every(c => c && str(c.id, 32) && ['pass', 'warn', 'fail'].includes(c.status) && str(c.detail, 512))) {
+          sendJson(res, 400, { ok: false, error: 'invalid paper decision' }); return;
+        }
         const trades = readTrades();
         const rec = {
           id: Date.now().toString(36) + Math.random().toString(36).slice(2, 6),
           ts: new Date().toISOString(),
-          mint: String(t.mint), symbol: t.symbol || null,
-          decision: String(t.decision),
-          proposedUsd: t.proposedUsd != null ? Number(t.proposedUsd) : null,
-          maxSafeUsd: t.maxSafeUsd != null ? Number(t.maxSafeUsd) : null,
-          budgetUsd: t.budgetUsd != null ? Number(t.budgetUsd) : null,
-          modeledLossUsd: t.modeledLossUsd != null ? Number(t.modeledLossUsd) : null,
-          checks: Array.isArray(t.checks) ? t.checks : [],
-          note: t.note || null,
+          mint: t.mint, symbol: t.symbol, decision: t.decision,
+          proposedUsd: t.proposedUsd, maxSafeUsd: t.maxSafeUsd,
+          budgetUsd: t.budgetUsd, modeledLossUsd: t.modeledLossUsd,
+          checks: t.checks.map(c => ({ id: c.id, status: c.status, detail: c.detail })),
+          note: t.note, simulation: true, source: 'client-reported paper decision',
         };
         trades.push(rec);
         fs.mkdirSync(DATA_DIR, { recursive: true });
-        fs.writeFileSync(TRADES_FILE, JSON.stringify(trades, null, 2));
+        fs.writeFileSync(TRADES_FILE + '.tmp', JSON.stringify(trades.slice(-1000), null, 2));
+        fs.renameSync(TRADES_FILE + '.tmp', TRADES_FILE); // atomic replace
         sendJson(res, 200, { ok: true, trade: rec });
         return;
       }
@@ -339,20 +359,23 @@ const server = http.createServer(async (req, res) => {
 
     // Static files from public/.
     let file = url.pathname === '/' ? '/index.html' : url.pathname;
-    const filePath = path.join(__dirname, 'public', decodeURIComponent(file));
-    if (!filePath.startsWith(path.join(__dirname, 'public'))) {
+    const publicDir = path.join(__dirname, 'public');
+    let filePath;
+    try { filePath = path.resolve(publicDir, '.' + decodeURIComponent(file)); }
+    catch { res.writeHead(400); res.end('bad request'); return; }
+    if (filePath !== publicDir && !filePath.startsWith(publicDir + path.sep)) {
       res.writeHead(403); res.end('forbidden'); return;
     }
     if (!fs.existsSync(filePath) || fs.statSync(filePath).isDirectory()) {
       res.writeHead(404); res.end('not found'); return;
     }
-    res.writeHead(200, { 'content-type': MIME[path.extname(filePath)] || 'application/octet-stream' });
+    res.writeHead(200, { 'content-type': MIME[path.extname(filePath)] || 'application/octet-stream', 'x-content-type-options': 'nosniff' });
     fs.createReadStream(filePath).pipe(res);
   } catch (e) {
-    sendJson(res, 502, { ok: false, error: String(e && e.message || e) });
+    sendJson(res, 502, { ok: false, error: 'Upstream service unavailable; retry later' });
   }
 });
 
-server.listen(PORT, () => {
-  console.log(`Tail Risk Desk on http://localhost:${PORT} (CoinGecko: ${KEY ? 'pro (key set)' : 'public (no key — pools via GeckoTerminal public)'}; Jupiter: lite-api quotes only; Solana RPC: ${RPC_PRIMARY})`);
+server.listen(PORT, '127.0.0.1', () => {
+  console.log(`Tail Risk Desk on http://127.0.0.1:${PORT} (CoinGecko: ${KEY ? 'pro (key set)' : 'public (no key — pools via GeckoTerminal public)'}; Jupiter: lite-api quotes only)`);
 });
